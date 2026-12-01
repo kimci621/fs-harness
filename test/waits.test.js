@@ -84,14 +84,29 @@ test('wait: runWaits на пустом файле ничего не грузит
   rmSync(dir, { recursive: true, force: true });
 });
 
+// Фейк bb: разделы и треды в памяти, вызовы в calls.
+function bbFake({ sectionOf = {}, sections = [] } = {}) {
+  const calls = [];
+  const bb = (cli, args, input, env) => {
+    calls.push({ args: args.filter((a) => a !== '--json').join(' '), env });
+    const [, cmd, a1, a2] = args;
+    if (cmd === 'section' && a1 === 'list') return JSON.stringify(sections);
+    if (cmd === 'section' && a1 === 'create') { sections.push({ id: 'sec_wait', name: a2 }); return JSON.stringify(sections.at(-1)); }
+    if (cmd === 'show') return JSON.stringify({ thread: { id: a1, sectionId: sectionOf[a1] ?? null } });
+    if (cmd === 'update') sectionOf[a1] = args[3] === '--section' ? args[4] : null;
+    return '';
+  };
+  return { bb, calls, sectionOf };
+}
+
 const BB = { BB_THREAD_ID: 'thr_x', BB_CLI: '/opt/bb', BB_PROJECT_ID: 'p', BB_ENVIRONMENT_ID: 'e' };
 const DAY = 24 * 3600_000;
 
 test('wait --continue: пункт помнит тред bb и живёт 14 дней; без треда bb — usage', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'fsh-wait-'));
   const file = path.join(dir, 'waits.json');
-  const { added } = await cmdWait({}, ['add', 'jira', 'FD-9'], { continue: true }, { file, now: T0, env: BB });
-  assert.deepEqual(added.thread, { id: 'thr_x', cli: '/opt/bb' });
+  const { added } = await cmdWait({}, ['add', 'jira', 'FD-9'], { continue: true }, { file, now: T0, env: BB, bb: bbFake().bb });
+  assert.deepEqual([added.thread.id, added.thread.cli], ['thr_x', '/opt/bb']);
   assert.equal(added.until, today(T0 + 14 * DAY));
   await assert.rejects(cmdWait({}, ['add', 'jira', 'FD-9'], { continue: true }, { file, now: T0, env: {} }), { code: 'usage' });
   rmSync(dir, { recursive: true, force: true });
@@ -116,7 +131,7 @@ test('wait --continue: ответ продолжает тред bb без тек
   const tells = [];
 
   writeWaits([{ ...makeWait('jira', 'FD-9', { now: T0, note: 'контракт' }), thread: { id: 'thr_x', cli: '/opt/bb' }, until: today(T0 + 14 * DAY) }], file);
-  await runWaits({ ...base, fetchImpl, tellImpl: (cli, args, input, env) => tells.push({ cli, args, input, env }) });
+  await runWaits({ ...base, fetchImpl, bbImpl: (cli, args, input, env) => tells.push({ cli, args, input, env }) });
   assert.equal(tells.length, 1);
   assert.equal(tells[0].cli, '/opt/bb');
   assert.deepEqual(tells[0].args, ['thread', 'tell', 'thr_x', '--mode', 'auto', '--message-file', '-']);
@@ -130,14 +145,58 @@ test('wait --continue: ответ продолжает тред bb без тек
 
   // bb упал: пункт всё равно снят, в Telegram — почему диалог не продолжен.
   writeWaits([{ ...makeWait('jira', 'FD-9', { now: T0 }), thread: { id: 'thr_x', cli: '/opt/bb' }, until: today(T0 + 14 * DAY) }], file);
-  await runWaits({ ...base, fetchImpl, tellImpl: () => { throw new Error('bb не запущен'); } });
+  await runWaits({ ...base, fetchImpl, bbImpl: () => { throw new Error('bb не запущен'); } });
   assert.match(sent[1], /Продолжить диалог в bb не вышло: bb не запущен/);
   assert.deepEqual(readWaits(file), []);
 
   // Без Telegram в конфиге тред всё равно продолжается.
   writeWaits([{ ...makeWait('jira', 'FD-9', { now: T0 }), thread: { id: 'thr_x', cli: '/opt/bb' }, until: today(T0 + 14 * DAY) }], file);
-  await runWaits({ ...base, loadCfg: () => ({}), tellImpl: (cli, args) => tells.push({ args }) });
+  await runWaits({ ...base, loadCfg: () => ({}), bbImpl: (cli, args) => tells.push({ args }) });
   assert.equal(tells.length, 2);
   assert.deepEqual(readWaits(file), []);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('wait --continue: тред уходит в раздел «Ждёт ответа» и возвращается в прежний после последнего ожидания', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fsh-wait-'));
+  const file = path.join(dir, 'waits.json');
+  const f = bbFake({ sectionOf: { thr_x: 'sec_work' }, sections: [{ id: 'sec_work', name: 'Работа' }] });
+  const add = (key) => cmdWait({}, ['add', 'jira', key], { continue: true }, { file, now: T0, env: BB, bb: f.bb });
+  const a = (await add('FD-1')).added;
+  const b = (await add('FD-2')).added;
+  assert.equal(f.sectionOf.thr_x, 'sec_wait');
+  assert.equal(f.calls.filter((c) => c.args.startsWith('thread section create')).length, 1);
+  // Второе ожидание того же треда помнит исходный раздел, а не «Ждёт ответа».
+  assert.equal(b.thread.prevSection, 'sec_work');
+  assert.equal(f.calls[0].env.BB_THREAD_ID, undefined);
+
+  // Ответ на первое — тред ещё ждёт второго и остаётся в разделе.
+  const replyOn = (key) => ({ jira: () => ({ myself: async () => ({ accountId: 'me' }),
+    comments: async (k) => ({ comments: k === key ? [{ created: new Date(T0 + 1).toISOString(), author: { accountId: 'x', displayName: 'К' }, body: '' }] : [] }) }) });
+  await runWaits({ loadCfg: () => ({}), env: BB, makeCtx: () => replyOn('FD-1'), file, now: T0 + 2, bbImpl: f.bb });
+  assert.deepEqual(readWaits(file).map((w) => w.id), [b.id]);
+  assert.equal(f.sectionOf.thr_x, 'sec_wait');
+
+  // rm последнего — тред вернулся в «Работа».
+  await cmdWait({}, ['rm', b.id], {}, { file, env: BB, bb: f.bb });
+  assert.equal(f.sectionOf.thr_x, 'sec_work');
+  assert.ok(a.thread.section);
+
+  // Тред без раздела: истёк срок — раздел снимается совсем.
+  f.sectionOf.thr_x = null;
+  await add('FD-3');
+  await runWaits({ loadCfg: () => ({}), env: BB, makeCtx: () => replyOn('none'), file, now: T0 + 15 * DAY, bbImpl: f.bb });
+  assert.deepEqual(readWaits(file), []);
+  assert.equal(f.sectionOf.thr_x, null);
+  assert.ok(f.calls.some((c) => c.args === 'thread update thr_x --clear-section'));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('wait --continue: bb недоступен — пункт всё равно записан, в ответе предупреждение', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fsh-wait-'));
+  const file = path.join(dir, 'waits.json');
+  const r = await cmdWait({}, ['add', 'jira', 'FD-1'], { continue: true }, { file, now: T0, env: BB, bb: () => { throw new Error('нет bb'); } });
+  assert.match(r.warning, /нет bb/);
+  assert.equal(readWaits(file).length, 1);
   rmSync(dir, { recursive: true, force: true });
 });

@@ -285,7 +285,7 @@ fsh prompts check                                  # сверить front-matter
 fsh watch           # один опрос моих MR: снимок → дифф с прошлым → сообщение на MR в Telegram
 fsh watch --daemon  # то же по кругу и по всем проектам конфига
 fsh wait add mm <permalink> --from j.doe  # ответ в треде придёт в Telegram; до конца дня
-fsh wait add jira FD-1234 --continue      # из треда bb: ответ сам продолжит этот тред; до 14 дней
+fsh wait add jira FD-1234 --continue      # из треда bb: тред в разделе «⏳ Ждёт ответа», ответ сам продолжит его; до 14 дней
 # файл ожиданий: FS_HARNESS_WAITS_FILE (одно значение и у агента, и у fsh up)
 fsh up              # бот + демон на переднем плане, токен из ~/.tg_fs_harness_bot; Ctrl+C гасит обоих
 fsh watch install   # готовый launchd-plist (или systemd-unit) для автозапуска — печатает, не ставит
