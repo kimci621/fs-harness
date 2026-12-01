@@ -61,6 +61,7 @@ const FLAGS_USAGE = `Флаги:
   --older-than <дни>      В worktrees gc: порог возраста для очистки
   --once                  В worker: выполнить текущие задания и выйти
   --concurrency <N>       В worker и resolve-all: число параллельных слотов (дефолт workers.concurrency, 2)
+  --continue              В wait add: ответ продолжит текущий тред bb (BB_THREAD_ID), ждать до 14 дней
   --last <N>              В mm thread: только последние N сообщений
   --since <ISO-время>     В mm thread: только сообщения с этого момента
   --manual                В resolve-all: ждать кнопку Approve в Telegram перед пушем (дефолт — полный цикл без кнопки)
@@ -238,6 +239,7 @@ function parseArgs(argv) {
     else if (a === '--for') opts.for = av[++i];
     else if (a === '--from') opts.from = av[++i];
     else if (a === '--note') opts.note = av[++i];
+    else if (a === '--continue') opts.continue = true;
     else if (a === '--file') opts.file = av[++i];
     else if (a === '--attach') opts.attach = true;
     else if (a === '--append') opts.append = true;
