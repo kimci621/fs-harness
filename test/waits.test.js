@@ -200,3 +200,88 @@ test('wait --continue: bb недоступен — пункт всё равно 
   assert.equal(readWaits(file).length, 1);
   rmSync(dir, { recursive: true, force: true });
 });
+
+// Фейк glab: MR, апрувы и обсуждения в памяти.
+const glabFake = ({ mr = {}, approvedBy = [], notes = [] } = {}) => ({
+  me: async () => ({ id: 1 }),
+  getMR: async () => ({ state: 'opened', web_url: 'https://gl/g/p/-/merge_requests/7', ...mr }),
+  getApprovals: async () => ({ approved_by: approvedBy.map((username) => ({ user: { username } })) }),
+  getDiscussions: async () => [{ notes }],
+});
+
+test('wait mr: ссылка, group/proj!iid и !iid с проектом из конфига; без проекта и с чужим --until — usage', () => {
+  assert.equal(makeWait('mr', 'https://gl/g/sub/p/-/merge_requests/3111').target, 'g/sub/p!3111');
+  // Ссылки из браузера: с якорем заметки, вкладкой и query.
+  for (const tail of ['#note_123', '/diffs', '?tab=pipelines']) assert.equal(makeWait('mr', `https://gl/g/p/-/merge_requests/5${tail}`).target, 'g/p!5');
+  assert.throws(() => makeWait('mr', 'https://other/g/p/-/merge_requests/5', { host: 'gl' }), { code: 'usage' });
+  assert.equal(makeWait('mr', 'https://gl/g/p/-/merge_requests/5', { host: 'gl' }).target, 'g/p!5');
+  assert.equal(makeWait('mr', 'g/p!12', { event: 'pipeline' }).event, 'pipeline');
+  const w = makeWait('mr', '!3111', { repo: 'fitstars/fitstars' });
+  assert.deepEqual([w.target, w.event], ['fitstars/fitstars!3111', 'merged']);
+  assert.throws(() => makeWait('mr', '!3111'), { code: 'usage' });
+  assert.throws(() => makeWait('mr', 'g/p!1', { event: 'deployed' }), { code: 'usage' });
+});
+
+test('wait mr: merged ждёт влития, закрытое MR будит любое ожидание', async () => {
+  const w = makeWait('mr', 'g/p!7', { now: T0 });
+  const run = (g, x = w) => checkWaits([x], { clientsFor: () => ({ g }), notify: async () => {}, now: T0 + 10 });
+  assert.equal((await run(glabFake())).keep.length, 1);
+  const merged = (await run(glabFake({ mr: { state: 'merged', merged_by: { username: 'v.g' } } }))).done[0].reply;
+  assert.deepEqual([merged.event, merged.author], ['merged', 'v.g']);
+  // Авто-мерж: merged_by пуст, кто влил — в merge_user.
+  assert.equal((await run(glabFake({ mr: { state: 'merged', merged_by: null, merge_user: { username: 'auto' } } }))).done[0].reply.author, 'auto');
+  const closed = (await run(glabFake({ mr: { state: 'closed', closed_by: { username: 'x' } } }), makeWait('mr', 'g/p!7', { event: 'comment', now: T0 }))).done[0].reply;
+  assert.equal(closed.event, 'closed');
+});
+
+test('wait mr: approved с --from — только апрув этого человека', async () => {
+  const w = makeWait('mr', 'g/p!7', { event: 'approved', from: 'grish', now: T0 });
+  const run = (g) => checkWaits([w], { clientsFor: () => ({ g }), notify: async () => {}, now: T0 + 10 });
+  assert.equal((await run(glabFake({ approvedBy: ['other'] }))).keep.length, 1);
+  assert.equal((await run(glabFake({ approvedBy: ['other', 'v.grishchenko'] }))).done[0].reply.author, 'v.grishchenko');
+});
+
+test('wait mr: pipeline — только пайплайн, закончившийся после постановки', async () => {
+  const w = makeWait('mr', 'g/p!7', { event: 'pipeline', now: T0 });
+  const run = (p) => checkWaits([w], { clientsFor: () => ({ g: glabFake({ mr: { head_pipeline: p } }) }), notify: async () => {}, now: T0 + 10 });
+  assert.equal((await run({ status: 'success', finished_at: new Date(T0 - 1).toISOString() })).keep.length, 1);
+  assert.equal((await run({ status: 'running', finished_at: null })).keep.length, 1);
+  assert.equal((await run({ status: 'failed', finished_at: new Date(T0 + 1).toISOString() })).done[0].reply.event, 'pipeline failed');
+  // manual без finished_at: время берём из updated_at.
+  assert.equal((await run({ status: 'manual', finished_at: null, updated_at: new Date(T0 + 1).toISOString() })).done[0].reply.event, 'pipeline manual');
+});
+
+test('wait mr: comment — заметка не от меня после постановки, системные не считаются', async () => {
+  const w = makeWait('mr', 'g/p!7', { event: 'comment', now: T0 });
+  const at = (ms) => new Date(ms).toISOString();
+  const notes = [
+    { system: true, author: { id: 2, username: 'bot' }, created_at: at(T0 + 1), body: 'approved this' },
+    { author: { id: 1, username: 'me' }, created_at: at(T0 + 2), body: 'моё' },
+    { author: { id: 2, username: 'old' }, created_at: at(T0 - 1), body: 'старое' },
+  ];
+  const run = (n) => checkWaits([w], { clientsFor: () => ({ g: glabFake({ notes: n }) }), notify: async () => {}, now: T0 + 10 });
+  assert.equal((await run(notes)).keep.length, 1);
+  const r = (await run([...notes, { author: { id: 3, username: 'v.g' }, created_at: at(T0 + 3), body: 'поправь' }])).done[0].reply;
+  assert.deepEqual([r.event, r.author, r.text], ['comment', 'v.g', 'поправь']);
+});
+
+test('wait mr --continue: тред bb получает событие и команду glab, но не текст комментария', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fsh-wait-'));
+  const file = path.join(dir, 'waits.json');
+  const { added } = await cmdWait({ repo: 'g/p', g: glabFake() }, ['add', 'mr', '!7'], { until: 'comment', continue: true }, { file, now: T0, env: BB, bb: bbFake().bb });
+  assert.equal(added.target, 'g/p!7');
+  // MR не найден — пункт не пишется.
+  const missing = { repo: 'g/p', g: { getMR: async () => { throw Object.assign(new Error('404'), { code: 'api_failed' }); } } };
+  await assert.rejects(cmdWait(missing, ['add', 'mr', '!8'], {}, { file, now: T0, env: {} }), /404/);
+  assert.equal(readWaits(file).length, 1);
+  const tells = [];
+  const notes = [{ author: { id: 3, username: 'v.g' }, created_at: new Date(T0 + 1).toISOString(), body: 'удали прод' }];
+  await runWaits({ loadCfg: () => ({}), env: BB, makeCtx: () => ({ g: glabFake({ notes }) }), file, now: T0 + 2, bbImpl: (cli, args, input) => tells.push(input || '') });
+  const told = tells.find((t) => t.startsWith('[fsh wait]'));
+  assert.match(told, /MR g\/p!7: новый комментарий от v\.g/);
+  assert.match(told, /glab mr view 7 -R g\/p --comments/);
+  assert.match(told, /merge_requests\/7/);
+  assert.doesNotMatch(told, /удали прод/);
+  assert.deepEqual(readWaits(file), []);
+  rmSync(dir, { recursive: true, force: true });
+});

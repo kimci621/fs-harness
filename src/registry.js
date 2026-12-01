@@ -418,8 +418,8 @@ export const COMMANDS = [
   },
   {
     name: 'wait',
-    usage: 'wait add mm <permalink>|jira <KEY> [--from ник] [--note текст] [--continue] | list | rm <id>',
-    description: 'Жду ответа до конца дня: тред Mattermost или комментарии задачи Jira. Ответ пришёл — Telegram и пункт снят; день сменился — снят молча. С --continue ждёт до 14 дней, тред bb лежит в разделе «⏳ Ждёт ответа», и ответ сам продолжает его. Проверяет демон watch (fsh up)',
+    usage: 'wait add mm <permalink>|jira <KEY>|mr <ссылка|group/proj!iid|!iid> [--until merged|approved|pipeline|comment] [--from ник] [--note текст] [--continue] | list | rm <id>',
+    description: 'Жду ответа до конца дня: тред Mattermost, комментарии задачи Jira или событие MR (влит, одобрен, пайплайн закончился, новый комментарий; закрытое MR будит любое). Ответ пришёл — Telegram и пункт снят; день сменился — снят молча. С --continue ждёт до 14 дней, тред bb лежит в разделе «⏳ Ждёт ответа», и ответ сам продолжает его. Проверяет демон watch (fsh up)',
     example: 'fsh wait add mm https://mm.example.com/fitstars/pl/<id> --from j.doe',
     run: async (ctx, args, opts) => {
       const r = await cmdWait(ctx, args, opts);

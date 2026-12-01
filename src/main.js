@@ -62,6 +62,7 @@ const FLAGS_USAGE = `Флаги:
   --once                  В worker: выполнить текущие задания и выйти
   --concurrency <N>       В worker и resolve-all: число параллельных слотов (дефолт workers.concurrency, 2)
   --continue              В wait add: ответ продолжит текущий тред bb (BB_THREAD_ID), ждать до 14 дней
+  --until <событие>       В wait add mr: merged (дефолт), approved, pipeline, comment
   --last <N>              В mm thread: только последние N сообщений
   --since <ISO-время>     В mm thread: только сообщения с этого момента
   --manual                В resolve-all: ждать кнопку Approve в Telegram перед пушем (дефолт — полный цикл без кнопки)
@@ -207,7 +208,7 @@ function parseArgs(argv) {
     type: null, default: null,
     assignee: null, sprint: null, component: null, status: null, jql: null,
     author: null, reviewer: null, target: null, label: null, search: null,
-    draft: null, from: null, note: null, conflicts: false, sync: false, threads: false, pipeline: null,
+    draft: null, from: null, note: null, until: null, conflicts: false, sync: false, threads: false, pipeline: null,
   };
   const rest = [];
   // --flag=value разбираем в --flag value до разбора: дальше все ветки работают как раньше.
@@ -240,6 +241,7 @@ function parseArgs(argv) {
     else if (a === '--from') opts.from = av[++i];
     else if (a === '--note') opts.note = av[++i];
     else if (a === '--continue') opts.continue = true;
+    else if (a === '--until') opts.until = av[++i];
     else if (a === '--file') opts.file = av[++i];
     else if (a === '--attach') opts.attach = true;
     else if (a === '--append') opts.append = true;

@@ -286,6 +286,7 @@ fsh watch           # один опрос моих MR: снимок → дифф
 fsh watch --daemon  # то же по кругу и по всем проектам конфига
 fsh wait add mm <permalink> --from j.doe  # ответ в треде придёт в Telegram; до конца дня
 fsh wait add jira FD-1234 --continue      # из треда bb: тред в разделе «⏳ Ждёт ответа», ответ сам продолжит его; до 14 дней
+fsh wait add mr group/proj!3111 --until merged --continue  # то же для MR: merged (дефолт), approved, pipeline, comment
 # файл ожиданий: FS_HARNESS_WAITS_FILE (одно значение и у агента, и у fsh up)
 fsh up              # бот + демон на переднем плане, токен из ~/.tg_fs_harness_bot; Ctrl+C гасит обоих
 fsh watch install   # готовый launchd-plist (или systemd-unit) для автозапуска — печатает, не ставит
