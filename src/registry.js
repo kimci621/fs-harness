@@ -363,8 +363,8 @@ export const COMMANDS = [
   },
   {
     name: 'mm',
-    usage: 'mm [login <логин>|whoami|channels [строка]|post <сценарий|канал|@ник> "<текст>"|review [KEY]|reply <KEY|permalink> "<текст>"|thread <permalink> [--last N] [--since <дата>]|react <permalink> <эмодзи>|edit <permalink> "<текст>"|delete <permalink>]',
-    description: 'Сообщения в Mattermost от своего имени: вход по паролю, проверка сессии, поиск канала, отправка в канал или в личку (@ник) с permalink поста в ответе, сценарий «задача уехала в ревью», ответ в тред задачи, чтение треда по ссылке (хвост --last, свежее --since), реакция на пост, правка и удаление своего поста',
+    usage: 'mm [login <логин>|whoami|channels [строка]|post <сценарий|канал|@ник> "<текст>"|review [KEY]|reply <KEY|permalink> "<текст>"|thread <permalink> [--last N] [--since <дата>]|search "<слова>"|react <permalink> <эмодзи>|edit <permalink> "<текст>"|delete <permalink>]',
+    description: 'Сообщения в Mattermost от своего имени: вход по паролю, проверка сессии, поиск канала, отправка в канал или в личку (@ник) с permalink поста в ответе, сценарий «задача уехала в ревью», ответ в тред задачи, чтение треда по ссылке (хвост --last, свежее --since), поиск постов по словам во всех своих каналах, реакция на пост, правка и удаление своего поста',
     example: 'fsh mm review FD-7655 --dry-run',
     run: (ctx, args, opts) => cmdMM(ctx, args, opts),
     // MCP-инструмента намеренно нет: запись в общий чат не должна уходить мимо человека,

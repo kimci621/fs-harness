@@ -98,6 +98,10 @@ export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleep
     // Весь тред по id любого его поста: order — id, posts — сами посты по id.
     thread: (postId) => api(`/posts/${postId}/thread`),
 
+    // Поиск постов по словам в одной команде: Mattermost ищет только в каналах, где ты состоишь.
+    searchPosts: (teamId, terms) =>
+      api(`/teams/${teamId}/posts/search`, { method: 'POST', body: { terms, is_or_search: false, per_page: 100 } }),
+
     // Профили пачкой: в постах только user_id, имя нужно для чтения треда человеком.
     usersByIds: (ids) => api('/users/ids', { method: 'POST', body: ids }),
 

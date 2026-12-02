@@ -282,6 +282,9 @@ Watcher (`fsh watch --daemon`) шлёт сообщение на MR с кнопк
   `not_found` с подсказкой `fsh mm review <KEY>`. `--dry-run` ходит в сеть только на чтение.
 - Поиск поста задачи один: `findTaskPost` в `mm.js`, его зовут `reply` и `task submit` (дубль поста «в ревью»).
   `mm edit`/`mm delete` проверяют, что пост свой (`user_id` = `me`).
+- `fsh mm search "<слова>"` ищет посты во всех своих командах (`/teams/<id>/posts/search`), новые первыми,
+  с permalink поста и его треда. Голый ключ задачи (`FD-9236`) уходит фразой в кавычках: без них Mattermost
+  режет его по дефису. Только чтение.
 
 ## Бэкенд в контуре задачи (fitstars-api4)
 

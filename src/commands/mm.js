@@ -9,13 +9,14 @@ import { table } from '../format.js';
 import { confirm, promptSecret } from '../ui.js';
 import { CliError } from '../errors.js';
 
-// fsh mm login|whoami|channels|post|review|reply|thread|react — сообщения в Mattermost от имени человека.
+// fsh mm login|whoami|channels|post|review|reply|thread|search|react — сообщения в Mattermost от имени человека.
 // Сценарий здесь один (review): канал на сценарий берётся из mattermost.channels.
 const MM_USAGE = [
   'fsh mm post <сценарий|канал|@ник> "<текст>" -y',
   'fsh mm review [KEY] -y',
   'fsh mm reply <KEY|permalink> "<текст>" -y',
   'fsh mm thread <permalink|id поста> [--last N] [--since <ISO-время>]',
+  'fsh mm search "<слова>"',
   'fsh mm react <permalink|id поста> <эмодзи>',
   'fsh mm edit <permalink|id поста> (--file <путь> | "<текст>") -y',
   'fsh mm delete <permalink|id поста> -y',
@@ -37,6 +38,7 @@ export async function cmdMM(ctx, args, opts = {}) {
           : sub === 'review' ? await review(ctx, rest, opts)
             : sub === 'reply' ? await reply(ctx, rest, opts)
               : sub === 'thread' ? await thread(ctx, rest, opts)
+              : sub === 'search' ? await search(ctx, rest)
                 : sub === 'react' ? await react(ctx, rest, opts)
                   : sub === 'edit' ? await edit(ctx, rest, opts)
                     : sub === 'delete' ? await del(ctx, rest, opts)
@@ -248,6 +250,34 @@ async function thread(ctx, [ref], { last, since } = {}) {
   return { ok: true, root_id: all[0]?.root_id || all[0]?.id || '', messages, shown: messages.length, total: all.length };
 }
 
+// Поиск по всем своим командам, новые первыми: только чтение. Ключ задачи с дефисом ищем фразой,
+// иначе Mattermost режет его на «FD» и «9236».
+async function search(ctx, words) {
+  const raw = words.join(' ').trim();
+  if (!raw) throw new CliError('Использование: fsh mm search "<слова>".', 1, 'usage');
+  const terms = /^[A-Z]+-\d+$/.test(raw) ? `"${raw}"` : raw;
+  const mm = ctx.mm();
+  const byId = new Map();
+  for (const team of await mm.teams()) {
+    const { order = [], posts = {} } = await mm.searchPosts(team.id, terms);
+    for (const id of order) if (posts[id] && !byId.has(id)) byId.set(id, { post: posts[id], team: team.name });
+  }
+  const found = [...byId.values()].sort((a, b) => b.post.create_at - a.post.create_at);
+  const userIds = [...new Set(found.map(({ post }) => post.user_id))];
+  const users = Object.fromEntries((userIds.length ? await mm.usersByIds(userIds) : []).map((u) => [u.id, u.username]));
+  const base = ctx.cfg.mattermost.baseUrl.replace(/\/+$/, '');
+  const messages = found.map(({ post, team }) => ({
+    id: post.id,
+    at: new Date(post.create_at).toISOString(),
+    user: users[post.user_id] ?? post.user_id,
+    text: post.message ?? '',
+    url: `${base}/${team}/pl/${post.id}`,
+    thread_url: `${base}/${team}/pl/${post.root_id || post.id}`,
+    files: (post.metadata?.files ?? []).map((f) => f.name),
+  }));
+  return { ok: true, terms, messages, shown: messages.length, total: messages.length };
+}
+
 // Запись в общий чат: как и все записи в харнессе — dry-run показывает, подтверждение спрашивает.
 async function send(ctx, { id, scenario }, text, opts) {
   if (opts.dryRun) return { ok: true, dry_run: true, channel: id, scenario, text };
@@ -324,6 +354,13 @@ function render(r) {
   if (r.deleted) return void console.log(`${r.dry_run ? '📝 план: удалить' : '✅ удалён'} пост ${r.deleted}${r.text ? `\n${r.text}` : ''}`);
   if (r.edited) return void console.log(`${r.dry_run ? '📝 план: заменить' : '✅ изменён'} → ${r.post_url || r.post_id}\n${r.text}`);
   if (r.emoji) return void console.log(`${r.dry_run ? '📝 план' : '✅ реакция'} :${r.emoji}: → пост ${r.post_id}`);
+  if (r.terms) {
+    if (!r.total) return void console.log(`Ничего не нашлось по ${r.terms}.`);
+    return void console.log(r.messages.map((m) => {
+      const files = m.files.length ? `\n📎 ${m.files.join(', ')}` : '';
+      return `— ${m.at.slice(0, 16).replace('T', ' ')} ${m.user} ${m.url}\nтред: ${m.thread_url}\n${m.text}${files}`;
+    }).join('\n\n'));
+  }
   if (r.messages) {
     if (r.shown < r.total) console.log(`показано ${r.shown} из ${r.total}\n`);
     return void console.log(r.messages.map((m) => {
