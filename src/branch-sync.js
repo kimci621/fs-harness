@@ -1,6 +1,7 @@
 // Главные ветки локальных репозиториев догоняют origin: только fast-forward, без checkout, stash и reset.
 // Правки и чужие ветки не трогаем: где git отказывает, ветку пропускаем и пишем причину строкой лога.
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { expandHome } from './config.js';
 
 export const MAIN_BRANCHES = ['dev', 'master', 'main'];
@@ -11,7 +12,9 @@ const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).find(B
 
 function git(cwd, args, { timeout = 0 } = {}) {
   return new Promise((resolve, reject) => {
-    execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout }, (err, stdout, stderr) => {
+    // Без запроса логина: в терминале fsh up он повис бы до таймаута.
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, env }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       err.detail = err.killed ? `таймаут ${timeout / 1000} с` : firstLine(stderr) || err.message;
       reject(err);
@@ -19,13 +22,13 @@ function git(cwd, args, { timeout = 0 } = {}) {
   });
 }
 
-// Ветка → каталог worktree, где она выписана (main tree или linked).
+// Ветка → каталоги worktree, где она выписана (main tree или linked).
 export function checkedOutBranches(porcelain) {
   const map = new Map();
   for (const block of porcelain.split('\n\n')) {
     const dir = /^worktree (.+)$/m.exec(block)?.[1];
     const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
-    if (dir && branch) map.set(branch, dir);
+    if (dir && branch) map.set(branch, [...(map.get(branch) ?? []), dir]);
   }
   return map;
 }
@@ -36,6 +39,10 @@ const refusalReason = (err, worktree) => (/would be overwritten/.test(err.detail
 
 export async function syncRepo(dir, { log, isStopped = () => false }) {
   const root = expandHome(dir);
+  if (!path.isAbsolute(root)) {
+    log(`"${dir}": пустой или относительный путь - нужен абсолютный или от ~`);
+    return;
+  }
   try {
     await git(root, ['fetch', '--quiet', 'origin'], { timeout: FETCH_TIMEOUT_MS });
   } catch (err) {
@@ -48,7 +55,7 @@ export async function syncRepo(dir, { log, isStopped = () => false }) {
 
   for (const b of branches) {
     if (isStopped()) return;
-    const out = await git(root, ['rev-list', '--left-right', '--count', `${b}...origin/${b}`]);
+    const out = await git(root, ['rev-list', '--left-right', '--count', `refs/heads/${b}...refs/remotes/origin/${b}`]);
     const [ahead, behind] = out.trim().split(/\s+/).map(Number);
     if (ahead && behind) {
       log(`${dir} ${b}: пропущена - разошлась с origin (своих коммитов ${ahead}, новых на origin ${behind})`);
@@ -59,11 +66,18 @@ export async function syncRepo(dir, { log, isStopped = () => false }) {
       continue;
     }
     if (!behind) continue;
-    const worktree = where.get(b);
+    const worktrees = where.get(b) ?? [];
+    // Двинуть ветку можно только в одном дереве: второе осталось бы со старым индексом.
+    if (worktrees.length > 1) {
+      log(`${dir} ${b}: пропущена - выписана в нескольких worktree (${worktrees.join(', ')})`);
+      continue;
+    }
+    const [worktree] = worktrees;
     try {
+      // autostash из конфига спрятал бы правки, без флага ignored-файл (.env) молча перезаписался бы.
+      if (worktree) await git(worktree, ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--quiet', `refs/remotes/origin/${b}`]);
       // Невыписанную ветку двигает fetch в ссылку: git сам откажет на не-fast-forward.
-      if (worktree) await git(worktree, ['merge', '--ff-only', '--quiet', `origin/${b}`]);
-      else await git(root, ['fetch', '--quiet', 'origin', `${b}:${b}`], { timeout: FETCH_TIMEOUT_MS });
+      else await git(root, ['fetch', '--quiet', 'origin', `refs/heads/${b}:refs/heads/${b}`], { timeout: FETCH_TIMEOUT_MS });
       log(`${dir} ${b}: подтянуто коммитов ${behind}${worktree ? ` (дерево ${worktree})` : ''}`);
     } catch (err) {
       log(`${dir} ${b}: пропущена - ${worktree ? refusalReason(err, worktree) : `git отказал: ${err.detail}`}`);

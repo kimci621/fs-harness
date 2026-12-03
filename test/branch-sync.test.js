@@ -31,7 +31,8 @@ function setup(t) {
     git(['pull', '--quiet', 'origin', branch], other);
     for (let i = 0; i < n; i++) {
       writeFileSync(path.join(other, file), `${text} ${i}\n`);
-      git(['commit', '-am', `${text} ${i}`], other);
+      git(['add', file], other);
+      git(['commit', '-m', `${text} ${i}`], other);
     }
     git(['push', 'origin', branch], other);
   };
@@ -127,4 +128,62 @@ test('branch-sync: сбой одного репозитория не мешае�
   assert.match(lines[0], new RegExp(`^${missing}: `));
   assert.match(lines[1], new RegExp(`^${broken}: fetch origin не удался`));
   assert.match(lines[2], /dev: подтянуто коммитов 1/);
+});
+
+test('branch-sync: merge.autostash в конфиге репо не включает stash - ветка пропущена, правка цела', async (t) => {
+  const { local, push } = setup(t);
+  git(['config', 'merge.autostash', 'true'], local);
+  writeFileSync(path.join(local, 'f.txt'), 'незакоммиченное\n');
+  const before = sha('dev', local);
+  push('dev', 'f.txt', 'входящее');
+  const lines = await run([local]);
+  assert.equal(sha('dev', local), before);
+  assert.equal(readFileSync(path.join(local, 'f.txt'), 'utf8'), 'незакоммиченное\n');
+  assert.equal(git(['stash', 'list'], local), '');
+  assert.match(lines.join('\n'), /dev: пропущена - локальные правки/);
+});
+
+test('branch-sync: игнорируемый локальный файл не перезаписывается входящим tracked-файлом', async (t) => {
+  const { local, push } = setup(t);
+  writeFileSync(path.join(local, '.git', 'info', 'exclude'), 'h.env\n');
+  writeFileSync(path.join(local, 'h.env'), 'мой секрет\n');
+  const before = sha('dev', local);
+  push('dev', 'h.env', 'из origin');
+  const lines = await run([local]);
+  assert.equal(sha('dev', local), before);
+  assert.equal(readFileSync(path.join(local, 'h.env'), 'utf8'), 'мой секрет\n');
+  assert.match(lines.join('\n'), /dev: пропущена - локальные правки/);
+});
+
+test('branch-sync: тег с именем ветки не сбивает подсчёт отставания', async (t) => {
+  const { local, push } = setup(t);
+  push('dev', 'f.txt', 'новое');
+  git(['fetch', '--quiet', 'origin'], local);
+  git(['tag', 'dev', 'origin/dev'], local);
+  const lines = await run([local]);
+  assert.equal(sha('refs/heads/dev', local), sha('refs/remotes/origin/dev', local));
+  assert.match(lines.join('\n'), /dev: подтянуто коммитов 1/);
+});
+
+test('branch-sync: ветка выписана в двух worktree - пропуск, ни одно дерево не тронуто', async (t) => {
+  const { root, local, push } = setup(t);
+  const wt = path.join(root, 'wt-dev');
+  git(['worktree', 'add', '--force', wt, 'dev'], local);
+  const before = sha('dev', local);
+  push('dev', 'f.txt', 'новое');
+  const lines = await run([local]);
+  assert.equal(sha('refs/heads/dev', local), before);
+  assert.match(lines.join('\n'), /dev: пропущена - выписана в нескольких worktree/);
+});
+
+test('branch-sync: пустой путь в списке - ошибка, а не синхронизация текущего каталога', async (t) => {
+  const { local, push } = setup(t);
+  push('dev', 'f.txt', 'новое');
+  const cwd = process.cwd();
+  process.chdir(local);
+  t.after(() => process.chdir(cwd));
+  const before = sha('dev', local);
+  const lines = await run(['']);
+  assert.equal(sha('refs/heads/dev', local), before);
+  assert.match(lines[0], /пустой или относительный путь/);
 });
