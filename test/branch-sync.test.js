@@ -187,3 +187,13 @@ test('branch-sync: пустой путь в списке - ошибка, а не
   assert.equal(sha('refs/heads/dev', local), before);
   assert.match(lines[0], /пустой или относительный путь/);
 });
+
+test('branch-sync: ветка впереди origin без новых коммитов там не трогается и в лог не пишется', async (t) => {
+  const { local } = setup(t);
+  writeFileSync(path.join(local, 'f.txt'), 'своё\n');
+  git(['commit', '-am', 'своё'], local);
+  const before = sha('dev', local);
+  const lines = await run([local]);
+  assert.equal(sha('dev', local), before);
+  assert.deepEqual(lines, []);
+});

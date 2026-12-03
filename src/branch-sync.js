@@ -61,10 +61,7 @@ export async function syncRepo(dir, { log, isStopped = () => false }) {
       log(`${dir} ${b}: пропущена - разошлась с origin (своих коммитов ${ahead}, новых на origin ${behind})`);
       continue;
     }
-    if (ahead) {
-      log(`${dir} ${b}: пропущена - впереди origin на ${ahead} коммитов`);
-      continue;
-    }
+    // Ветка впереди origin без новых коммитов там: молчим, иначе одна и та же строка раз в час.
     if (!behind) continue;
     const worktrees = where.get(b) ?? [];
     // Двинуть ветку можно только в одном дереве: второе осталось бы со старым индексом.

@@ -565,7 +565,8 @@ export async function acquireWorkspace({mode, project, ref, baseRef, key, onEven
 - `fetch origin`; `merge --ff-only origin/<ветка>` в том worktree, где ветка выписана; `fetch origin
   <ветка>:<ветка>` для невыписанной. Ни `stash`, ни `reset`, ни `checkout`, ни `rebase`, ни
   `--force`, ни `clean`.
-- Ветка впереди origin или разошлась с ним, незакоммиченные файлы пересекаются с входящими, git
+- Ветка впереди origin без новых коммитов там — молча пропускается (решение владельца 03.12: иначе
+  одна и та же строка раз в час). Ветка разошлась с origin, незакоммиченные файлы пересекаются с входящими, git
   отказал по другой причине — ветка пропускается, причина строкой в лог `fsh up`.
 
 **Worktree-рут вне репозитория:** `~/.local/state/fs-harness/worktrees/<project>/...` вместо
