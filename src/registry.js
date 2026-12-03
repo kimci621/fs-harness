@@ -532,9 +532,9 @@ export const COMMANDS = [
   {
     name: 'up',
     usage: 'up',
-    description: 'Бот и демон watch на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot, Ctrl+C гасит обоих',
+    description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; Ctrl+C гасит всё',
     example: 'fsh up',
-    run: (ctx, args, opts) => cmdUp(opts),
+    run: (ctx, args, opts) => cmdUp(opts, { branchRepos: ctx.cfg.branchSync.repos }),
   },
   {
     name: 'qa-bot',

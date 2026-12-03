@@ -1,13 +1,16 @@
 // fsh up — боты и демон watch на переднем плане одной командой, токен Telegram из файла.
 // Ctrl+C гасит всех; упал один — гасим остальных, чтобы не остаться с половиной.
+// Рядом таймер синхронизации главных веток: не дочерний процесс, его сбой ничего не гасит.
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { CliError } from '../errors.js';
 import { readSecret } from '../secrets.js';
+import { syncMainBranches } from '../branch-sync.js';
 
 export const TOKEN_FILE = path.join(homedir(), '.tg_fs_harness_bot');
+export const BRANCH_SYNC_INTERVAL_MS = 60 * 60 * 1000;
 
 export function cmdUp(opts = {}, deps = {}) {
   const {
@@ -18,7 +21,15 @@ export function cmdUp(opts = {}, deps = {}) {
     argv = [process.execPath, process.argv[1]],
     onSignal = (sig, fn) => process.on(sig, fn),
     log = console.error,
+    branchRepos = [],
+    syncImpl = syncMainBranches,
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
   } = deps;
+
+  if (!Array.isArray(branchRepos) || branchRepos.some((d) => typeof d !== 'string')) {
+    throw new CliError('branchSync.repos в конфиге должен быть списком путей к репозиториям.', 1, 'config_invalid');
+  }
 
   let token = env.FS_HARNESS_TELEGRAM;
   if (!token) {
@@ -46,8 +57,20 @@ export function cmdUp(opts = {}, deps = {}) {
   log(`fsh up: ${children.map((c) => `${c.name} (pid ${c.proc.pid})`).join(', ')}. Ctrl+C — остановить.`);
 
   let stopping = false;
+  let syncTimer = null;
+  const syncLoop = async () => {
+    try {
+      await syncImpl(branchRepos, { log: (m) => log(`fsh up: ветки: ${m}`), isStopped: () => stopping });
+    } catch (err) {
+      log(`fsh up: ветки: синхронизация упала - ${err.message}`);
+    }
+    if (!stopping) syncTimer = setTimer(syncLoop, BRANCH_SYNC_INTERVAL_MS);
+  };
+  if (branchRepos.length) syncLoop();
+
   const stopAll = (sig = 'SIGTERM') => {
     stopping = true;
+    clearTimer(syncTimer);
     for (const { proc } of children) if (proc.exitCode === null && proc.signalCode === null) proc.kill(sig);
   };
   onSignal('SIGINT', () => stopAll('SIGINT'));

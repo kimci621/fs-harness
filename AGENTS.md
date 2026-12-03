@@ -41,6 +41,8 @@ src/secrets.js          ключи: env → keychain (security) → файл (~/
 src/notify.js           уведомления в Telegram: runMessage + postTelegram (Bot API), fetch инжектируется
 src/watch.js            watcher: снимок моих MR (треды ко мне, файлы конфликта, отставание), diffSnapshots → три события; состояние в ~/.local/state/fs-harness/watch; проверка секретов демона
 src/queue.js            очередь заданий для fsh worker (watcher в неё больше не пишет): ключ идемпотентности (source:kind:mr:sha), TTL, чтение и уборка; ~/.local/state/fs-harness/queue
+src/commands/up.js      fsh up: bot, watch --daemon, qa-bot дочерними процессами + часовой таймер синхронизации главных веток
+src/branch-sync.js      fast-forward главных веток (dev/master/main) репозиториев из branchSync.repos: merge --ff-only в выписанном worktree, fetch <ветка>:<ветка> в невыписанную
 src/commands/watch.js   fsh watch: один опрос и сообщение на MR с кнопкой fix, --daemon (цикл по всем проектам, только уведомления), install (печать launchd/systemd-юнита)
 src/agents.js           профили агента: имя → bin/args/env/keyFile, ключ читается при запуске
 src/agent/spawn.js      запуск агента процессом: промпт в stdin, стрим строк, abort, SIGTERM→SIGKILL
@@ -254,6 +256,19 @@ Watcher (`fsh watch --daemon`) шлёт сообщение на MR с кнопк
 (`fix:<iid>:<nonce>`, nonce в `~/.local/state/fs-harness/fix-buttons.json`, сутки). Бот по ней
 запускает `cmdResolveAll(ctx, {only: [iid], yes: true})` в фоне; повтор при живом прогоне
 (свой набор или файловый лок MR) отвечает «Уже идёт».
+
+## fsh up и главные ветки (up.js + branch-sync.js)
+
+`fsh up` держит дочерние процессы `bot`, `watch --daemon`, `qa-bot`: упал один — гасит остальных.
+Синхронизация главных веток — не дочерний процесс, а таймер внутри `up` (сразу и раз в час): иначе
+её пришлось бы исключать из правила «упал один — гасим всех», заводить отдельную команду и свой
+разбор сигналов. Ошибки ловятся на двух уровнях: по репозиторию в `syncMainBranches` и вокруг
+всего круга в `up`, наружу ничего не выходит. Ctrl+C снимает таймер.
+
+Список — `branchSync.repos` в конфиге (дефолт в `DEFAULTS`, `config.js`). Операции в чужих
+репозиториях — закрытый список из PLAN.md §D: `fetch origin`, `merge --ff-only` в том worktree, где
+ветка выписана, `fetch origin <ветка>:<ветка>` для невыписанной. Отказ git — пропуск ветки строкой
+в лог, а не обход. Тесты — на временных репозиториях с bare origin (`test/branch-sync.test.js`).
 
 ## Сообщения в Mattermost (mattermost.js + commands/mm.js)
 

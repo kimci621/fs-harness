@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { cmdUp } from '../src/commands/up.js';
+import { cmdUp, BRANCH_SYNC_INTERVAL_MS } from '../src/commands/up.js';
 
 const fakeSpawn = (calls) => (node, args, opts) => {
   const p = new EventEmitter();
@@ -57,4 +57,68 @@ test('up: есть токен MM-бота — поднимает всех тро
   signals.SIGINT();
   assert.deepEqual(await done, { ok: true });
   assert.ok(calls.every((c) => c.p.killed[0] === 'SIGINT'));
+});
+
+// Ручной таймер: ловит, что и на сколько поставлено, и что снято.
+const fakeTimers = () => {
+  const t = { pending: null, ms: null, cleared: [] };
+  t.setTimer = (fn, ms) => { t.pending = fn; t.ms = ms; return 'timer'; };
+  t.clearTimer = (id) => { t.cleared.push(id); };
+  return t;
+};
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('up: синхронизация веток сразу на старте и снова через час, Ctrl+C снимает таймер', async () => {
+  const calls = [];
+  const signals = {};
+  const timers = fakeTimers();
+  const runs = [];
+  const done = cmdUp({}, {
+    env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null, spawn: fakeSpawn(calls), argv: ['node', 'fsh'],
+    onSignal: (s, fn) => { signals[s] = fn; }, log: () => {},
+    branchRepos: ['~/a', '~/b'], syncImpl: async (dirs) => { runs.push(dirs); }, ...timers,
+  });
+  await tick();
+  assert.deepEqual(runs, [['~/a', '~/b']]);
+  assert.equal(timers.ms, BRANCH_SYNC_INTERVAL_MS);
+  await timers.pending();
+  assert.equal(runs.length, 2);
+  signals.SIGINT();
+  assert.deepEqual(timers.cleared, ['timer']);
+  assert.deepEqual(await done, { ok: true });
+});
+
+test('up: сбой синхронизации пишется в лог, процессы живы, следующий круг по расписанию', async () => {
+  const calls = [];
+  const signals = {};
+  const timers = fakeTimers();
+  const lines = [];
+  const done = cmdUp({}, {
+    env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null, spawn: fakeSpawn(calls), argv: ['node', 'fsh'],
+    onSignal: (s, fn) => { signals[s] = fn; }, log: (m) => lines.push(m),
+    branchRepos: ['~/a'], syncImpl: async () => { throw new Error('git сломался'); }, ...timers,
+  });
+  await tick();
+  assert.ok(lines.includes('fsh up: ветки: синхронизация упала - git сломался'));
+  assert.ok(calls.every((c) => c.p.killed.length === 0));
+  assert.equal(timers.ms, BRANCH_SYNC_INTERVAL_MS);
+  signals.SIGINT();
+  assert.deepEqual(await done, { ok: true });
+});
+
+test('up: пустой branchSync.repos — синхронизации нет; не список — config_invalid', async () => {
+  const timers = fakeTimers();
+  const signals = {};
+  let ran = false;
+  const done = cmdUp({}, {
+    env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null, spawn: fakeSpawn([]), argv: ['node', 'fsh'],
+    onSignal: (s, fn) => { signals[s] = fn; }, log: () => {},
+    branchRepos: [], syncImpl: async () => { ran = true; }, ...timers,
+  });
+  await tick();
+  assert.equal(ran, false);
+  assert.equal(timers.pending, null);
+  signals.SIGINT();
+  await done;
+  assert.throws(() => cmdUp({}, { env: { FS_HARNESS_TELEGRAM: 't' }, branchRepos: '~/a', spawn: () => assert.fail() }), { code: 'config_invalid' });
 });

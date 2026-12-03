@@ -102,6 +102,17 @@ export const DEFAULTS = {
   // минуту, и на 60 демон опрашивал бы непрерывно. behindThreshold — с какого отставания
   // от target слать событие (срабатывает на переходе через порог).
   watch: { enabled: true, intervalSeconds: 300, behindThreshold: 10 },
+  // fsh up раз в час подтягивает главные ветки (dev, master, main) этих репозиториев только
+  // fast-forward. Пустой список — синхронизация выключена.
+  branchSync: {
+    repos: [
+      '~/Projects/fitstars-frontend',
+      '~/Projects/fitstars_health',
+      '~/Projects/fitstars-api4',
+      '~/Projects/fitstars-backend',
+      '~/Projects/fs-admin-mcp',
+    ],
+  },
   // Починка CI: сколько раз ci-fix возьмётся за один и тот же MR, прежде чем отдать его человеку.
   ci: { maxRetries: 2 },
   // Автоматизация сквозного цикла задачи (fsh auto / watch daemon --auto-execute).
@@ -308,6 +319,7 @@ export function loadConfig(env = process.env, { project, file, cwd } = {}) {
       deps: { ...DEFAULTS.workspace.deps, ...(v2.workspace?.deps || {}), ...(p.deps || {}) },
     },
     watch: { ...DEFAULTS.watch, ...(v2.watch || {}), ...(p.watch || {}) },
+    branchSync: { ...DEFAULTS.branchSync, ...(v2.branchSync || {}) },
     ci: { ...DEFAULTS.ci, ...(v2.ci || {}), ...(p.ci || {}) },
     automation: { ...DEFAULTS.automation, ...(v2.automation || {}), ...(p.automation || {}) },
     taskFlow: { ...DEFAULTS.taskFlow, ...(v2.taskFlow || {}), ...(p.taskFlow || {}) },
