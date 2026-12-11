@@ -248,6 +248,8 @@ export function editKind(meta) {
   if (s.type === 'array' && s.items === 'string') return 'list';
   if (s.type === 'string') return s.system === 'description' || s.system === 'environment' || /textarea/.test(s.custom ?? '') ? 'editor' : 'text';
   if (s.type === 'number') return 'number';
+  // Atlassian Team: списка вариантов в editmeta нет, значение — голый id команды.
+  if (s.type === 'team') return 'team';
   if (s.type === 'date' || s.type === 'datetime') return 'text';
   return null;
 }
@@ -258,6 +260,7 @@ export function editValueFor(meta, option) {
   const type = meta?.schema?.type;
   const items = meta?.schema?.items;
   if (option === null) return type === 'array' ? [] : null;
+  if (type === 'team') return String(option.id);
   const one = items === 'user' || type === 'user'
     ? { accountId: option.accountId }
     : items === 'string' ? option.value : { id: String(option.id) };

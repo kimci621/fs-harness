@@ -465,6 +465,49 @@ test('jira create: тип по createmeta, dry-run не пишет, unknown ти
   await assert.rejects(() => cmdJira(ctxWith(j), ['create', 'FD', 'task'], { asObject: true, yes: true }), (e) => e.code === 'usage');
 });
 
+test('jira create: --set заполняет обязательное select-поле, без него — ошибка со списком', async () => {
+  const done = [];
+  const j = {
+    createTypes: async () => [{ id: '10001', name: 'Task' }],
+    createMeta: async () => ({
+      fields: {
+        customfield_11250: {
+          name: 'Нужен контент', required: true, hasDefaultValue: false,
+          schema: { type: 'option', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:select' },
+          allowedValues: [{ id: '11264', value: 'Да' }, { id: '11265', value: 'Нет' }],
+        },
+      },
+    }),
+    createIssue: async (fields) => { done.push(fields); return { key: 'FIT-9' }; },
+  };
+
+  // обязательное поле проекта ловится до POST, с именем и вариантами
+  await assert.rejects(
+    () => cmdJira(ctxWith(j), ['create', 'FIT', 'task', 'без контента'], { asObject: true, yes: true }),
+    (e) => e.code === 'usage' && /Нужен контент/.test(e.message) && /Да, Нет/.test(e.message),
+  );
+  assert.deepEqual(done, []);
+
+  const res = await cmdJira(ctxWith(j), ['create', 'FIT', 'task', 'с контентом'], { asObject: true, yes: true, set: ['Нужен контент=Нет'] });
+  assert.equal(res.key, 'FIT-9');
+  assert.deepEqual(done.at(-1).customfield_11250, { id: '11265' });
+
+  // значение вне списка и поле, которого у типа нет, — ошибка, а не молчаливый POST
+  await assert.rejects(
+    () => cmdJira(ctxWith(j), ['create', 'FIT', 'task', 'x'], { asObject: true, yes: true, set: ['Нужен контент=Может быть'] }),
+    (e) => e.code === 'usage',
+  );
+  await assert.rejects(
+    () => cmdJira(ctxWith(j), ['create', 'FIT', 'task', 'x'], { asObject: true, yes: true, set: ['Чужое поле=1'] }),
+    (e) => e.code === 'usage',
+  );
+  await assert.rejects(
+    () => cmdJira(ctxWith(j), ['create', 'FIT', 'task', 'x'], { asObject: true, yes: true, set: ['без-равно'] }),
+    (e) => e.code === 'usage',
+  );
+  assert.equal(done.length, 1);
+});
+
 test('jira delete: dry-run не удаляет, без подтверждения — отмена', async () => {
   const j = fakeCrud();
   const dry = await cmdJira(ctxWith(j), ['delete', 'FD-1'], { asObject: true, dryRun: true });
@@ -1058,4 +1101,47 @@ test('jira board: эпик у карточки — родитель-эпик, у
   assert.equal(lookups.length, 1);
   assert.equal(lookups[0].jql, 'key in (FD-20, FD-30)');
   assert.deepEqual(lookups[0].fields, ['parent']);
+});
+
+// Поле Team (Atlassian Team): списка вариантов Jira по токену не отдаёт, id команды — голой строкой.
+test('jira field Team: команда по имени из задач проекта, значение — id строкой', async () => {
+  const GROWTH = 'fe67e2af-84fc-4fc1-88fc-c59e00c54df2';
+  const puts = [];
+  const j = {
+    editMeta: async () => ({ fields: { customfield_10001: { name: 'Team', schema: { type: 'team', custom: 'atlassian-team' } } } }),
+    searchJql: async ({ jql, fields }) => {
+      assert.match(jql, /^project = FIT AND Team is not EMPTY /);
+      assert.deepEqual(fields, ['customfield_10001']);
+      return { issues: [{ fields: { customfield_10001: { id: GROWTH, name: 'Growth Team' } } }], cursor: null };
+    },
+    updateIssue: async (key, body) => { puts.push([key, body]); return null; },
+    issue: async () => ({ key: 'FIT-1', fields: { customfield_10001: { id: GROWTH, name: 'Growth Team' } } }),
+  };
+  const res = await cmdJira(ctxWith(j), ['field', 'FIT-1', 'Team', 'Growth'], { asObject: true, yes: true });
+  assert.deepEqual([res.field, res.written], ['Team', 'Growth Team']);
+  assert.deepEqual(puts.at(-1), ['FIT-1', { customfield_10001: GROWTH }]);
+
+  // id команды принимается как есть, а чужое имя — ошибка, а не молчаливый пропуск
+  await cmdJira(ctxWith(j), ['field', 'FIT-1', 'Team', GROWTH], { asObject: true, yes: true });
+  assert.deepEqual(puts.at(-1), ['FIT-1', { customfield_10001: GROWTH }]);
+  await assert.rejects(
+    () => cmdJira(ctxWith(j), ['field', 'FIT-1', 'Team', 'Retention'], { asObject: true, yes: true }),
+    (e) => e.code === 'usage'
+  );
+});
+
+test('jira create --team: команда уходит в создание, дефолт берётся из конфига', async () => {
+  const GROWTH = 'fe67e2af-84fc-4fc1-88fc-c59e00c54df2';
+  const j = {
+    ...fakeCrud(),
+    createMeta: async () => ({ fields: { customfield_10001: { name: 'Team', schema: { type: 'team' } } } }),
+    searchJql: async () => ({ issues: [{ fields: { customfield_10001: { id: GROWTH, name: 'Growth Team' } } }], cursor: null }),
+  };
+  const res = await cmdJira(ctxWith(j), ['create', 'FIT', 'task', 'новая'], { asObject: true, yes: true, team: 'Growth' });
+  assert.equal(res.team, 'Growth');
+  assert.equal(j.done.at(-1)[1].customfield_10001, GROWTH);
+
+  const ctx = { jira: () => j, cfg: { jira: { baseUrl: 'https://j.example', team: 'Growth Team' } } };
+  await cmdJira(ctx, ['create', 'FIT', 'task', 'из конфига'], { asObject: true, yes: true });
+  assert.equal(j.done.at(-1)[1].customfield_10001, GROWTH);
 });

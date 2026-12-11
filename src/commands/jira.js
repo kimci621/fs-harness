@@ -103,7 +103,7 @@ const SUB_USAGE = {
   comment: 'fsh jira comment <KEY> "<текст>" -y или fsh jira comment <KEY> --file <путь|-> -y',
   field: 'fsh jira field <KEY> "<поле>" — прочитать; fsh jira field <KEY> "<поле>" <значение>|--file <путь|-> [--append] -y — записать',
   parent: 'fsh jira parent <KEY> <EPIC> -y',
-  create: 'fsh jira create <ПРОЕКТ> <тип> "<summary>" [--file <описание>|-] [--component <знач>] [--parent <EPIC>] [--sprint <id|имя>] [--assignee me|<кто>] -y',
+  create: 'fsh jira create <ПРОЕКТ> <тип> "<summary>" [--file <описание>|-] [--component <знач>] [--set "<поле>=<знач>"] [--team <команда>] [--parent <EPIC>] [--sprint <id|имя>] [--assignee me|<кто>] -y',
   attach: 'fsh jira attach <KEY> [файл...] -y | fsh jira attach get <KEY> [имя|id] [--out <каталог>]',
   link: 'fsh jira link <KEY> <тип или фраза> <KEY2> -y',
   delete: 'fsh jira delete <KEY> -y',
@@ -273,7 +273,8 @@ async function field(j, [key, name, ...words], ctx, opts = {}) {
   const text = current ? `${current}\n${piece}` : piece;
   const isUser = meta1.schema?.type === 'user' || meta1.schema?.items === 'user';
   const userOpts = isUser && !meta1.allowedValues?.length ? await userOptions(j, text, () => j.assignableUsers?.(key)) : null;
-  const value = shapeValue(meta1, kind, text, userOpts);
+  const pickOpts = kind === 'team' ? await teamOptions(j, key.split('-')[0], id) : userOpts;
+  const value = shapeValue(meta1, kind, text, pickOpts);
 
   // --attach: тот же файл ложится и в поле текстом, и вложением. Со stdin нечего прикладывать.
   if (alsoAttach && (!file || file === '-')) {
@@ -355,6 +356,7 @@ async function projectSprint(j, project, name) {
 function shapeValue(meta, kind, text, customOpts = null) {
   if (kind === 'list') return text.split(',').map((v) => v.trim()).filter(Boolean);
   if (kind === 'number') return Number(text);
+  if (kind === 'team') return shapeTeam(meta, text, customOpts ?? []);
   if (kind !== 'pick') return text;
   const opts = customOpts ?? meta.allowedValues ?? [];
   const findOne = (raw) => {
@@ -378,10 +380,40 @@ function shapeValue(meta, kind, text, customOpts = null) {
   return editValueFor(meta, { id: opt.id, value: opt.value ?? opt.name, accountId: opt.accountId });
 }
 
+// Команда по имени: id — uuid, его Jira примет как есть; иначе ищем среди команд, которые
+// уже стоят в задачах проекта (списка команд REST с токеном не отдаёт — только UI-шлюз).
+const TEAM_ID = /^[0-9a-f-]{16,}$|^ari:/i;
+
+function shapeTeam(meta, text, opts) {
+  const raw = text.trim();
+  if (TEAM_ID.test(raw)) return raw;
+  const q = raw.toLowerCase();
+  const opt = opts.find((t) => String(t.name).toLowerCase() === q)
+    ?? opts.find((t) => String(t.name).toLowerCase().includes(q));
+  if (!opt) {
+    const list = opts.map((t) => t.name).join(', ') || 'в задачах проекта команда не встречалась';
+    throw new CliError(`"${raw}" не подходит полю "${meta.name}". Команды проекта: ${list}. Можно передать id команды.`, 1, 'usage');
+  }
+  return String(opt.id);
+}
+
+// Варианты команд: из последних задач проекта, где поле уже заполнено.
+async function teamOptions(j, project, fieldId) {
+  const { issues = [] } = await j.searchJql({ jql: `project = ${project} AND Team is not EMPTY ORDER BY created DESC`, fields: [fieldId], max: 100 });
+  const byId = new Map();
+  for (const issue of issues) {
+    const team = issue.fields?.[fieldId];
+    if (team?.id) byId.set(team.id, { id: team.id, name: team.name ?? team.title ?? team.id });
+  }
+  return [...byId.values()];
+}
+
 // Запись в Jira: создание задачи. Обязательное — проект, тип, summary; описание — --file или stdin.
 // Список типов проекта берётся из createmeta, чтобы опечатку в типе поймать до POST.
 async function create(j, [project, type, ...words], ctx, opts = {}) {
   const { yes, asObject, dryRun, file, component, parent: epic, sprint: sprintName, assignee } = opts;
+  const sets = opts.set ?? [];
+  const team = opts.team ?? ctx.cfg.jira?.team ?? null;
   const summary = words.join(' ').trim();
   if (!project || !type || !summary || (epic && !ISSUE_KEY.test(epic))) {
     throw new CliError(`Использование: ${SUB_USAGE.create}.`, 1, 'usage');
@@ -401,14 +433,17 @@ async function create(j, [project, type, ...words], ctx, opts = {}) {
   const sprintTo = sprintName ? await projectSprint(j, project, sprintName) : null;
   if (assignee) fields.assignee = shapeValue(ASSIGNEE_META, 'pick', assignee, await userOptions(j, assignee, () => j.projectUsers(project)));
 
-  // «Компонент» — customfield проекта, его id и форму значения даёт только createmeta
-  // с expand: editmeta без задачи не работает. Неизвестное значение не молчим — ошибкой.
+  // Схема полей типа задачи: editmeta без задачи не работает, форму значения и список
+  // вариантов для customfield_* даёт только createmeta с expand.
+  const meta0 = await j.createMeta(project, t.id);
+  const metaFields = meta0?.fields ?? {};
+
+  // «Компонент» — customfield проекта. Неизвестное значение не молчим — ошибкой.
   if (component) {
-    const meta0 = await j.createMeta(project, t.id);
     const name = ctx.cfg.jira?.componentField || 'Компонент';
-    const entry = Object.entries(meta0?.fields ?? {}).find(([, f]) => (f.name ?? '') === name);
+    const entry = Object.entries(metaFields).find(([, f]) => (f.name ?? '') === name);
     if (!entry) {
-      const names = Object.values(meta0?.fields ?? {}).map((f) => f.name).filter(Boolean).join(', ');
+      const names = Object.values(metaFields).map((f) => f.name).filter(Boolean).join(', ');
       throw new CliError(`У типа ${t.name} нет поля "${name}" для создания. Есть: ${names}. Или задай jira.componentField в конфиге.`, 1, 'usage');
     }
     const [id, meta1] = entry;
@@ -417,7 +452,46 @@ async function create(j, [project, type, ...words], ctx, opts = {}) {
     fields[id] = shapeValue(meta1, kind, component);
   }
 
-  const extras = { component: component ?? null, parent: epic ?? null, sprint: sprintName ?? null, assignee: assignee ?? null };
+  // Команда (Atlassian Team): без неё задача не попадает на доску команды, поэтому проект
+  // может задать её в конфиге (jira.team) — тогда флаг не нужен на каждой задаче.
+  if (team) {
+    const entry = Object.entries(metaFields).find(([, f]) => f.schema?.type === 'team');
+    if (!entry) throw new CliError(`У типа ${t.name} в проекте ${project} нет поля команды — убери --team или jira.team из конфига.`, 1, 'usage');
+    const [id, meta1] = entry;
+    fields[id] = shapeValue(meta1, 'team', team, await teamOptions(j, project, id));
+  }
+
+  // --set «Поле=значение»: любое поле экрана создания по имени. Иначе обязательные поля
+  // проекта (в FIT — «Нужен контент») заполнить нечем и POST заворачивается валидатором.
+  for (const pair of sets) {
+    const eq = String(pair).indexOf('=');
+    if (eq < 1) throw new CliError(`--set ждёт "Поле=значение", получено "${pair}".`, 1, 'usage');
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    const entry = findField(Object.entries(metaFields).map(([id, f]) => [id, f.name ?? id]), name);
+    if (!entry) {
+      const names = Object.values(metaFields).map((f) => f.name).filter(Boolean).sort().join(', ');
+      throw new CliError(`У типа ${t.name} в проекте ${project} нет поля "${name}". Есть: ${names}.`, 1, 'usage');
+    }
+    const [id] = entry;
+    const meta1 = metaFields[id];
+    const kind = editKind(meta1);
+    if (!kind) throw new CliError(`Поле "${meta1.name}" fsh заполнить нечем: тип ${meta1.schema?.type}.`, 1, 'usage');
+    fields[id] = shapeValue(meta1, kind, value);
+  }
+
+  // Обязательные поля ловим до POST: Jira вернёт 400 с id полей, а человеку нужно имя и варианты.
+  const missing = Object.entries(metaFields)
+    .filter(([id, f]) => f.required && !f.hasDefaultValue && !(id in fields))
+    .map(([, f]) => {
+      const opts1 = (f.allowedValues ?? []).map((v) => fieldText(v)).filter(Boolean).join(', ');
+      return `"${f.name}"${opts1 ? ` (${opts1})` : ''}`;
+    });
+  if (missing.length) {
+    throw new CliError(`Не заполнены обязательные поля типа ${t.name}: ${missing.join('; ')}. Задай их через --set "Поле=значение".`, 1, 'usage');
+  }
+
+  const extras = { component: component ?? null, parent: epic ?? null, sprint: sprintName ?? null, assignee: assignee ?? null, team: team ?? null, set: sets.length ? sets : null };
   if (dryRun) return { ok: true, dry_run: true, project, type: t.name, summary, described: Boolean(description), ...extras };
   if (!yes && !asObject && !confirm(`${project}: создать задачу типа ${t.name} «${truncate(summary, 60)}»? [y/N] `)) {
     throw new CliError('Отменено.', 0, 'canceled');

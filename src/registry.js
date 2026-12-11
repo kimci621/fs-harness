@@ -217,7 +217,7 @@ export const COMMANDS = [
   fromAction(implementAction),
   {
     name: 'jira',
-    usage: 'jira [mine|<KEY>|show <KEY>|search "<JQL>"|move <KEY> <статус>|sprint <KEY> <спринт|backlog>|comment <KEY> <текст>|--file|field <KEY> "<поле>" [значение] [--append]|parent <KEY> <EPIC>|attach <KEY> [файл...]|attach get <KEY> [имя]|create <ПРОЕКТ> <тип> <summary> [--parent --sprint --assignee]|link <KEY> <тип> <KEY2>|delete <KEY>|board <ПРОЕКТ> [--jql "<условие>"]|history <KEY>]',
+    usage: 'jira [mine|<KEY>|show <KEY>|search "<JQL>"|move <KEY> <статус>|sprint <KEY> <спринт|backlog>|comment <KEY> <текст>|--file|field <KEY> "<поле>" [значение] [--append]|parent <KEY> <EPIC>|attach <KEY> [файл...]|attach get <KEY> [имя]|create <ПРОЕКТ> <тип> <summary> [--parent --sprint --assignee --team --set "<поле>=<знач>"]|link <KEY> <тип> <KEY2>|delete <KEY>|board <ПРОЕКТ> [--jql "<условие>"]|history <KEY>]',
     description: 'Задачи Jira: список с фильтрами, одна задача с комментариями, поиск по JQL, смена статуса и спринта, комментарий, чтение и запись (или дописывание) любого поля, родитель-эпик, вложения (список, аплоад, выгрузка), создание с эпиком, спринтом и исполнителем, связь и удаление задачи',
     example: 'fsh jira mine --sprint current --component Frontend',
     run: (ctx, args, opts) => cmdJira(ctx, args, opts),
@@ -364,7 +364,7 @@ export const COMMANDS = [
   {
     name: 'mm',
     usage: 'mm [login <логин>|whoami|channels [строка]|post <сценарий|канал|@ник> "<текст>"|review [KEY]|reply <KEY|permalink> "<текст>"|thread <permalink> [--last N] [--since <дата>]|search "<слова>"|react <permalink> <эмодзи>|edit <permalink> "<текст>"|delete <permalink>]',
-    description: 'Сообщения в Mattermost от своего имени: вход по паролю, проверка сессии, поиск канала, отправка в канал или в личку (@ник) с permalink поста в ответе, сценарий «задача уехала в ревью», ответ в тред задачи, чтение треда по ссылке (хвост --last, свежее --since), поиск постов по словам во всех своих каналах, реакция на пост, правка и удаление своего поста',
+    description: 'Сообщения в Mattermost от своего имени: вход по паролю, проверка сессии, поиск канала, отправка в канал или в личку (@ник) с permalink поста в ответе (--wait сразу ставит fsh wait на ответ), сценарий «задача уехала в ревью», ответ в тред задачи, чтение треда по ссылке (хвост --last, свежее --since), поиск постов по словам во всех своих каналах, реакция на пост, правка и удаление своего поста',
     example: 'fsh mm review FD-7655 --dry-run',
     run: (ctx, args, opts) => cmdMM(ctx, args, opts),
     // MCP-инструмента намеренно нет: запись в общий чат не должна уходить мимо человека,

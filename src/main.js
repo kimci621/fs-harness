@@ -48,6 +48,8 @@ const FLAGS_USAGE = `Флаги:
   --parent <EPIC>         В jira create: родитель (эпик) новой задачи
   --append                В jira field: дописать к текущему значению с новой строки (текстовые поля)
   --component <значение>  В jira: фильтр по checkbox-полю «Компонент»
+  --team <команда>        В jira create: команда задачи (поле Team); дефолт — jira.team из конфига
+  --set "<поле>=<знач>"   В jira create: любое поле по имени, флаг можно повторять
   --status <имя>          В jira: только задачи в этом статусе (дефолт — все незакрытые);
                           в task submit: статус Jira для перевода в ревью (дефолт «Ревью»)
   --jql "<запрос>"        В jira: свой JQL вместо собранного из флагов
@@ -206,7 +208,7 @@ function parseArgs(argv) {
     noJudge: false, judgeProfile: null, judgeOnly: null, message: null, for: null, file: null, env: null, check: false,
     attach: false, out: null, run: null, post: false, channel: null,
     type: null, default: null,
-    assignee: null, sprint: null, component: null, status: null, jql: null,
+    assignee: null, sprint: null, component: null, team: null, status: null, jql: null,
     author: null, reviewer: null, target: null, label: null, search: null,
     draft: null, from: null, note: null, until: null, conflicts: false, sync: false, threads: false, pipeline: null,
   };
@@ -241,6 +243,7 @@ function parseArgs(argv) {
     else if (a === '--from') opts.from = av[++i];
     else if (a === '--note') opts.note = av[++i];
     else if (a === '--continue') opts.continue = true;
+    else if (a === '--wait') opts.wait = true;
     else if (a === '--until') opts.until = av[++i];
     else if (a === '--file') opts.file = av[++i];
     else if (a === '--attach') opts.attach = true;
@@ -257,6 +260,8 @@ function parseArgs(argv) {
     else if (a === '--assignee') opts.assignee = av[++i];
     else if (a === '--sprint') opts.sprint = av[++i];
     else if (a === '--component') opts.component = av[++i];
+    else if (a === '--set') (opts.set ??= []).push(av[++i]);
+    else if (a === '--team') opts.team = av[++i];
     else if (a === '--status') opts.status = av[++i];
     else if (a === '--jql') opts.jql = av[++i];
     else if (a === '--author') opts.author = av[++i];

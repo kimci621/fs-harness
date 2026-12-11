@@ -66,7 +66,7 @@ fsh config get repo   # одно значение: project, repo, host, dir, tar
 - `repo` — дефолтный репозиторий (можно перебить флагом `-R` или env `GL_HELPER_REPO`).
 - `host` — **важно**: glab сам выбирает хост по git remote текущей директории. `fsh` всегда передаёт `--hostname` из конфига, чтобы команда работала из любой директории. Перебивается флагом `--host` или env `GL_HELPER_HOST`.
 - `projects` — проекты по имени: `repo`, `host`, `dir` (в нём `conflict` и `threads` создают временный worktree, а `review` и `analyze` читают его как есть), плюс необязательные `agent`, `buildJob`, `targetBranch` (куда `task push` открывает MR), `branchPattern` (дефолт `feature/{key}`), `checks`, `jira`, `growthbook`, `dict`. Активный выбирается так: `-P <имя>` > `FS_HARNESS_PROJECT` > проект, в чьём репозитории (или его worktree) запущен `fsh` > `activeProject` > единственный.
-- `jira` — `baseUrl`, `email`, `projectKey`, `componentField` (имя checkbox-поля для `--component`, дефолт «Компонент»). Токен не в конфиге, а в keychain: `security add-generic-password -s fs-harness -a jira -w '<токен>'`. Без токена работает всё, кроме `jira` и `analyze`.
+- `jira` — `baseUrl`, `email`, `projectKey`, `componentField` (имя checkbox-поля для `--component`, дефолт «Компонент»), `team` (команда новых задач: подставляется в `jira create`, если нет `--team`). Токен не в конфиге, а в keychain: `security add-generic-password -s fs-harness -a jira -w '<токен>'`. Без токена работает всё, кроме `jira` и `analyze`.
 - `agents` — профили агентов: `bin`, `args`, `env`, `keyFile`. Встроенные — `cc` (Claude Code), `ccq`/`cco`/`ccd` (тот же Claude Code, но через Alibaba / OpenRouter / DeepSeek), `opencode` (deepseek-v4.1-flash, фолбэк при рейт-лимите claude, исполнитель `implement` и мастер `fsh ask`), `agy`. Проект выбирает свой полем `agent`, разово перебивается флагом `--agent`.
 - `chat.agent` — каким профилем отвечает мастер `fsh ask`. Если он не ответил (agy отказывает по региону, процесс упал), вопрос уходит `opencode`, затем `cc`; явный `--agent` не подменяется.
 - `judge` — профили судьи и назначение их на роли (см. раздел «Судья»).
@@ -165,7 +165,8 @@ fsh jira attach FD-7647                        # список вложений
 fsh jira attach FD-7647 скрин.png              # аплоад
 fsh jira attach get FD-7647 --out ./вложения   # выгрузить всё (или одно по имени/id)
 fsh jira create FD Task "Починить оплату"      # создать задачу (тип ищется по createmeta)
-fsh jira create FD Task "Починить оплату" --component Frontend --file desc.md --parent FD-7147 --sprint 4176 --assignee me
+fsh jira create FIT Task "Починить оплату" --component Frontend --set "Нужен контент=Нет" --file desc.md --team Growth --parent FIT-7 --assignee me
+fsh jira create FIT Task "Починить оплату" --component Frontend            # обязательные поля типа назовёт ошибкой, с вариантами
 fsh jira delete FD-7999                        # удалить (спросит подтверждение, -y его снимает)
 ```
 
