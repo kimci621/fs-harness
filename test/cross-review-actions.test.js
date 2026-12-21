@@ -8,6 +8,7 @@ import { threadsAction } from '../src/actions/threads.js';
 import { conflictAction } from '../src/actions/conflict.js';
 import { mmText } from '../src/commands/resolve-all.js';
 import { makeGit } from '../src/workspace.js';
+import { CliError } from '../src/errors.js';
 
 const threads = threadsAction.action;
 const conflict = conflictAction.action;
@@ -362,4 +363,77 @@ test('conflict: чистая синхронизация кросс-ревью н
   } finally {
     rmSync(repo.dir, { recursive: true, force: true });
   }
+});
+
+// --- раунд 3: коммит шага не гейт, причина доезжает в оба канала ---------------------------
+
+const { crossReviewStep, runCrossReview, skipReason } = await import('../src/cross-review.js');
+const { formatResolveAllTelegram } = await import('../src/tgbot.js');
+
+test('коммит правок кросс-ревью упал (pre-commit hook): шаг непрогнан, ран живёт, пуш идёт', async () => {
+  const repo = repoWithCommit();
+  try {
+    writeFileSync(path.join(repo.dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const facts = await threads.verify(threadsCtx(repo, {
+      crossReview: true,
+      runCrossReview: async () => {
+        writeFileSync(path.join(repo.dir, 'app.txt'), 'правка ревьюера\n');
+        return { ok: true, output: '' };
+      },
+    }));
+    assert.equal(facts.cross_review.ran, false, 'шаг без коммита прогнанным не считается');
+    assert.match(facts.cross_review.skipped, /коммит/i);
+    assert.equal(facts.commits_ahead, 1, 'работа агента на месте, пуш не отменён');
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('crossReviewStep: падение git на add/commit — причина наружу, исключения нет', async () => {
+  const repo = repoWithCommit();
+  try {
+    const real = makeGit(repo.dir);
+    const git = (args, cwd, o) => {
+      if (args[0] === 'add' || args[0] === 'commit') throw new CliError('git commit не удался: hook отказал', 1, 'git_failed');
+      return real(args, cwd, o);
+    };
+    const res = await crossReviewStep({
+      ws: { dir: repo.dir, base: repo.base, git, deps: { available: true } },
+      cfg: cfgOf(),
+      say: () => {},
+      runImpl: async () => { writeFileSync(path.join(repo.dir, 'app.txt'), 'правка ревьюера\n'); return { ok: true, output: '' }; },
+    });
+    assert.equal(res.ran, false);
+    assert.match(res.skipped, /hook отказал/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('diffStat: строка, которая сама начинается с --- или +++, считается', () => {
+  // Удалённый md-разделитель «---» даёт в диффе «----»: это изменённая строка, а не заголовок.
+  const diff = [
+    'diff --git a/d.md b/d.md', 'index 1111111..2222222 100644', '--- a/d.md', '+++ b/d.md',
+    '@@ -1,2 +1,2 @@', '----', '+++новый заголовок', ' контекст', '-обычная', '+обычная 2',
+  ].join('\n');
+  assert.deepEqual(diffStat(diff), { changedLines: 4, newFiles: 0 });
+});
+
+test('runCrossReview: сигнал остановки доезжает до claude, обрыв назван', async () => {
+  let seen = null;
+  const ac = new AbortController();
+  await runCrossReview({ cwd: '/tmp', signal: ac.signal, execImpl: async (_c, _a, o) => { seen = o.signal; return { stdout: '' }; } });
+  assert.equal(seen, ac.signal);
+  assert.match(skipReason({ name: 'AbortError', code: 'ABORT_ERR', killed: true }), /останов/i);
+});
+
+test('conflict: непрогнанное кросс-ревью доезжает и в Mattermost, и в Telegram', () => {
+  const sync = { status: 'done', runId: 'r1', cross_review: { ran: false, skipped: 'таймаут' } };
+  const threadsEntry = { status: 'done', replied: ['a'], resolved: [], commits_ahead: 1, head_sha: 'abcdef1234', cross_review: null };
+  assert.match(mmText(threadsEntry, sync), /кросс-ревью не прогнано: таймаут/i);
+
+  const tg = formatResolveAllTelegram({ mrs: [{ iid: 7, sync, threads: threadsEntry, mm: { status: 'sent' } }] }, 7);
+  assert.match(tg, /кросс-ревью не прогнано: таймаут/i);
+  const clean = formatResolveAllTelegram({ mrs: [{ iid: 7, sync: { status: 'done' }, threads: { status: 'not_needed' }, mm: { status: 'not_needed' } }] }, 7);
+  assert.doesNotMatch(clean, /кросс-ревью/i);
 });

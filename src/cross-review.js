@@ -24,10 +24,17 @@ const OWN_COMMITS = ['--first-parent', '--no-merges', '--format='];
 export function diffStat(diff) {
   let changedLines = 0;
   let newFiles = 0;
+  // Заголовки ---/+++ отличаем по месту в патче, а не по префиксу: удалённая строка «---»
+  // выглядит как «----», и по префиксу её съело бы. Считаем только внутри ханка (после @@).
+  let inHunk = false;
   for (const line of String(diff ?? '').split('\n')) {
-    if (line.startsWith('new file mode')) newFiles += 1;
-    // Заголовки ---/+++ — это имена файлов, а не изменённые строки.
-    else if ((line.startsWith('+') && !line.startsWith('+++')) || (line.startsWith('-') && !line.startsWith('---'))) changedLines += 1;
+    if (line.startsWith('diff --git')) inHunk = false;
+    else if (line.startsWith('@@')) inHunk = true;
+    else if (!inHunk) { if (line.startsWith('new file mode')) newFiles += 1; }
+    else if (line.startsWith('+') || line.startsWith('-')) changedLines += 1;
+    // «\ No newline at end of file» и пустая строка-хвост ханк не закрывают, а вот
+    // всё остальное без ведущего пробела — уже следующая секция патча.
+    else if (line && !line.startsWith(' ') && !line.startsWith('\\')) inHunk = false;
   }
   return { changedLines, newFiles };
 }
@@ -55,6 +62,10 @@ export function ownDiffStat(git, { base, head = 'HEAD', cwd } = {}) {
 // execImpl инжектируется: сюда может прилететь что угодно, включая не-Error.
 export function skipReason(err) {
   if (!err || typeof err !== 'object') return String(err ?? '').trim() || 'неизвестная ошибка запуска';
+  // Обрыв проверяем до killed: abort тоже ставит killed, и иначе остановка демона звалась бы таймаутом.
+  if (err.name === 'AbortError' || err.code === 'ABORT_ERR') return 'остановка демона';
+  // Обрыв смотрим до killed: abort тоже ставит killed, иначе остановка демона звалась бы таймаутом.
+  if (err.name === 'AbortError' || err.code === 'ABORT_ERR') return 'остановка демона';
   if (err.killed || err.signal === 'SIGTERM') return 'таймаут';
   if (err.code === 'ENOENT') return 'нет claude в PATH';
   // message у execFile — это «Command failed: claude -p /my-review», причина лежит в stderr.
@@ -63,11 +74,13 @@ export function skipReason(err) {
   return `${detail.slice(-300) || 'ошибка запуска'}${exit}`;
 }
 
-export async function runCrossReview({ cwd, timeoutMs = CROSS_REVIEW_TIMEOUT_MS, execImpl = execFileAsync } = {}) {
+export async function runCrossReview({ cwd, timeoutMs = CROSS_REVIEW_TIMEOUT_MS, execImpl = execFileAsync, signal } = {}) {
   try {
     const { stdout } = await execImpl('claude', ['-p', '/my-review'], {
       cwd,
       timeout: timeoutMs,
+      // Сигнал рана: человек гасит fsh up — двадцатиминутный claude умирает вместе с демоном.
+      signal,
       maxBuffer: 20 * 1024 * 1024,
       // stdin закрыт: с открытым pipe `claude -p` ждёт ввода и висит до таймаута.
       // ponytail: SIGTERM по таймауту убивает только claude, запущенные им ревьюеры остаются
@@ -119,7 +132,7 @@ export function dirtyFingerprint(git, dir) {
 // в факты, в тред и в вердикт судьи.
 // statOf — чем мерить свою работу рана. Дефолт (journal своих коммитов) верен для threads и
 // urgent-fix; conflict передаёт свой: его решение живёт внутри мерж-коммита.
-export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview, statOf }) {
+export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview, statOf, signal }) {
   let stat;
   try {
     stat = statOf ? statOf() : ownDiffStat(ws.git, { base: ws.base, cwd: ws.dir });
@@ -138,7 +151,7 @@ export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview, 
   // по списку путей: файл мог быть грязным до скилла, а скилл правит именно его — такая правка
   // обязана уехать в коммит, иначе находка ревьюера пропадает молча.
   const before = dirtyFingerprint(ws.git, ws.dir);
-  const res = await runImpl({ cwd: ws.dir });
+  const res = await runImpl({ cwd: ws.dir, signal });
   if (!res.ok) {
     say(`⚠ Кросс-ревью не прогнано: ${res.skipped}`);
     return { ran: false, skipped: res.skipped };
@@ -151,9 +164,17 @@ export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview, 
   // Это честно: дифф и checks снимаются после коммита, значит судья увидит всё целиком.
   const after = dirtyFingerprint(ws.git, ws.dir);
   const touched = [...after.keys()].filter((p) => !p.startsWith('.claude/') && after.get(p) !== before.get(p));
+  // Коммит — часть шага, а не отдельная уверенность: pre-commit hook проекта (husky, lint-staged)
+  // отказывает, и без этой ловушки CliError из makeGit улетал бы в engine и рубил весь ран.
+  // §D: падение шага пуш не останавливает — находки скилла остаются в worktree некоммиченными.
   if (touched.length) {
-    ws.git(['add', '--', ...touched], ws.dir);
-    ws.git(['commit', '-m', 'fix: правки по кросс-ревью'], ws.dir);
+    try {
+      ws.git(['add', '--', ...touched], ws.dir);
+      ws.git(['commit', '-m', 'fix: правки по кросс-ревью'], ws.dir);
+    } catch (err) {
+      say(`⚠ Кросс-ревью не прогнано: коммит его правок не прошёл — ${err.message}`);
+      return { ran: false, skipped: `коммит правок кросс-ревью не прошёл: ${err.message}` };
+    }
     say(`✅ Кросс-ревью внесло правки (${touched.length} файлов) — закоммитил, проверки и судья увидят их.`);
   }
   // Отчёт скилла — в журнал рана (say пишет события рана), а не в факты: судье он не нужен,

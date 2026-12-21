@@ -64,7 +64,7 @@ export function failure(err, runsDir) {
   return { ...out, runId: err.run, phase, hint };
 }
 
-export function mmText(threads) {
+export function mmText(threads, sync = null) {
   const parts = [];
   if (threads.status === 'done') {
     parts.push(`отвечено тредов ревью: ${threads.replied.length}` + (threads.commits_ahead
@@ -72,7 +72,9 @@ export function mmText(threads) {
       : ', без правок кода'));
   }
   // Кросс-ревью не гейт: оно могло не прогнаться, а пуш всё равно состоялся — говорим прямо.
-  if (threads.cross_review?.skipped) parts.push(`кросс-ревью не прогнано: ${threads.cross_review.skipped}`);
+  // Причины обоих действий, без дублей: упасть мог и конфликт, и разбор тредов.
+  const skipped = [...new Set([sync?.cross_review?.skipped, threads.cross_review?.skipped].filter(Boolean))];
+  if (skipped.length) parts.push(`кросс-ревью не прогнано: ${skipped.join('; ')}`);
   const text = parts.join('; ');
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
@@ -99,7 +101,7 @@ export async function processMR(c, env) {
     let sync = { status: 'not_needed' };
     if (c.conflicts || c.behind) {
       const r = await runStep(env, conflictAction, c.iid, { sync: true });
-      sync = r.res ? { status: r.status, runId: r.runId, head_sha: r.res.head_sha } : r;
+      sync = r.res ? { status: r.status, runId: r.runId, head_sha: r.res.head_sha, cross_review: r.res.cross_review ?? null } : r;
     }
 
     let threads = { status: 'not_needed' };
@@ -119,7 +121,7 @@ export async function processMR(c, env) {
       if (!key) mm = { status: 'no_key' };
       else {
         try {
-          await env.mm(env.ctx, ['reply', key, mmText(threads)], { asObject: true, yes: true });
+          await env.mm(env.ctx, ['reply', key, mmText(threads, sync)], { asObject: true, yes: true });
           mm = { status: 'sent', key };
         } catch (err) {
           mm = { status: err.code === 'not_found' ? 'not_found' : 'failed', key, error: err.message };

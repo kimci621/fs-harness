@@ -210,7 +210,7 @@ export const threadsAction = {
       // поведение fsh threads по умолчанию: руками его никто двадцать минут ждать не станет.
       // Один раз на ран: доделка после судьи кросс-ревью не перезапускает.
       if (opts.crossReview && !pre.crossReview) {
-        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview });
+        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview, signal: opts.signal });
       }
       // Коммиты считаем после кросс-ревью: его правки уже в ветке, и судья обязан их увидеть.
       const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));

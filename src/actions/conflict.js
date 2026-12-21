@@ -231,7 +231,7 @@ export const conflictAction = {
       // решения — её порог не пропускает, и это правильно: своего кода в ней нет.
       if (opts.crossReview && !pre.crossReview) {
         pre.crossReview = await crossReviewStep({
-          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview, statOf: () => diffStat(scope.diff),
+          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview, statOf: () => diffStat(scope.diff), signal: opts.signal,
         });
         // Скилл мог дописать коммит — дифф решения и список файлов снимаем заново.
         scope = resolutionScope(git, dir, base, pre.conflictFiles);

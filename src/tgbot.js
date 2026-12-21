@@ -238,6 +238,8 @@ export function formatResolveAllTelegram(res, iid) {
   for (const [name, s] of [['sync', e.sync], ['threads', e.threads]]) {
     if (s.error) lines.push(`${name}: ${escapeHtml(truncate(s.error.split('\n')[0], 200))}`);
     if (s.runId && s.hint) lines.push(`ран <code>${s.runId}</code>, дальше: <code>${escapeHtml(s.hint)}</code>`);
+    // Кросс-ревью пуш не блокирует, но молчать о непрогоне нельзя (дизайн §D).
+    if (s.cross_review?.skipped) lines.push(`${name}: кросс-ревью не прогнано: ${escapeHtml(truncate(String(s.cross_review.skipped).split('\n')[0], 200))}`);
   }
   if (e.error) lines.push(escapeHtml(e.error));
   return lines.join('\n');
