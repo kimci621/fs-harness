@@ -83,6 +83,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     // Слот суток за упавшим фиксом остаётся, но в дайджесте он честно идёт в «не вышло».
     if (final !== action && action === 'failed') entry.failed = true;
     state.handled[post.id] = entry;
+    // Пост разобран — из ждущих паузы он уходит, иначе дайджест считал бы его вечно.
+    toldAboutPause.delete(post.id);
     if (!barrier && post.create_at > state.since) state.since = post.create_at;
     save();
   };
@@ -112,11 +114,14 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
 
   // Ответ и алерт по поводу сбоя — последнее усилие: если лёг и чат, и Telegram, слушатель
   // всё равно обязан дожить до пометки поста, а не упасть на уведомлении об ошибке.
+  // Возвращает, ушло ли сообщение: дайджесту это нужно, чтобы не потерять сутки на сбое Telegram.
   const safeNotify = async (text) => {
     try {
       await notify(text);
+      return true;
     } catch (err) {
       log(`Telegram: алерт не ушёл — ${err.message}`);
+      return false;
     }
   };
   const tellAbout = async (post, text, alert) => {
@@ -147,9 +152,17 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   // по которой владелец вообще узнаёт, что бот ещё жив.
   const maybeDigest = async (paused) => {
     const to = now();
+    // Отметка из будущего (часы перевели назад) иначе заткнула бы дайджест до этого момента.
+    if (state.digestAt > to) {
+      state.digestAt = to;
+      save();
+      return;
+    }
     if (to - state.digestAt < DIGEST_MS) return;
-    await safeNotify(buildDigest(state, { from: state.digestAt, to, paused, tokenDead }));
-    // Отметку двигаем и при упавшем Telegram: иначе дайджест полезет каждый цикл.
+    const text = buildDigest(state, { from: state.digestAt, to, paused, tokenDead, waiting: toldAboutPause.size });
+    // Отметку двигаем только если сообщение ушло: иначе эти сутки не попадут ни в один дайджест,
+    // окно уедет вместе с отметкой. Упал Telegram — следующий цикл повторит то же окно.
+    if (!await safeNotify(text)) return;
     state.digestAt = to;
     save();
   };

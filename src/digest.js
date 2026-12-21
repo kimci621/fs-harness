@@ -33,21 +33,32 @@ const plural = (n, one, few, many) => {
   return many;
 };
 
-export function buildDigest(state, { from, to, paused = false, tokenDead = false } = {}) {
+const mentions = (n) => `${n} ${plural(n, 'упоминание', 'упоминания', 'упоминаний')}`;
+
+// Итог первой строкой. На паузе «тихо» сказать нельзя: просьбы копятся без ответа, и это
+// ровно тот случай, когда владелец по дайджесту решает, жив ли бот.
+function headline(total, paused, waiting) {
+  if (!paused) return total ? `разобрал ${mentions(total)}.` : 'тихо, ни одного упоминания.';
+  const parts = ['на паузе'];
+  if (waiting) parts.push(`${waiting === 1 ? 'ждёт' : 'ждут'} ${waiting} ${plural(waiting, 'просьба', 'просьбы', 'просьб')}`);
+  if (total) parts.push(`разобрал ${mentions(total)}`);
+  if (!waiting && !total) parts.push('новых просьб не было');
+  return `${parts.join(', ')}.`;
+}
+
+export function buildDigest(state,{ from, to, paused = false, tokenDead = false, waiting = 0 } = {}) {
   const counts = { replied: 0, deployed: 0, fixed: 0, failed: 0, quiet: 0, other: 0 };
   let total = 0;
   for (const entry of Object.values(state.handled ?? {})) {
-    const at = entry?.at ?? 0;
-    if (at <= from || at > to) continue;
+    // Записи приходят с диска: порченую пропускаем, но дайджест из-за неё не теряем.
+    const at = entry?.at;
+    if (!Number.isFinite(at) || at <= from || at > to) continue;
     // Начатый и упавший фикс помечен failed: в «поправил» он не идёт, иначе дайджест врёт.
     counts[entry.failed ? 'failed' : (GROUPS[entry.action] ?? 'other')]++;
     total++;
   }
 
-  const lines = [];
-  lines.push(total
-    ? `Дайджест ${stamp(from)} - ${stamp(to)}: разобрал ${total} ${plural(total, 'упоминание', 'упоминания', 'упоминаний')}.`
-    : `Дайджест ${stamp(from)} - ${stamp(to)}: тихо, ни одного упоминания.`);
+  const lines = [`Дайджест ${stamp(from)} - ${stamp(to)}: ${headline(total, paused, waiting)}`];
 
   if (tokenDead) lines.push('Чат отвалился: Mattermost не принимает токен. Нужен `fsh mm login` и перезапуск `fsh up`.');
   if (paused) lines.push('Стоп-файл поднят: пишущие действия не стартуют. Снять: `fsh auto resume`.');

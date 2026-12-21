@@ -70,6 +70,36 @@ test('поднятый стоп-файл и мёртвый токен видно
   assert.match(text, /fsh mm login/);
 });
 
+test('на паузе итог не врёт «тихо»: первой строкой пауза и сколько просьб ждёт', () => {
+  const text = buildDigest({ since: 0, handled: {} }, { from: FROM, to: TO, paused: true, waiting: 3 });
+  const [first] = text.split('\n');
+  assert.doesNotMatch(first, /тихо/);
+  assert.match(first, /на паузе/);
+  assert.match(first, /ждут 3 просьбы/);
+});
+
+test('на паузе без ждущих просьб итог тоже не «тихо»', () => {
+  const [first] = buildDigest({ since: 0, handled: {} }, { from: FROM, to: TO, paused: true }).split('\n');
+  assert.match(first, /на паузе/);
+  assert.doesNotMatch(first, /тихо/);
+});
+
+test('порченые записи handled не роняют дайджест и не попадают в счётчики', () => {
+  const state = {
+    since: 0,
+    handled: {
+      p1: null,
+      p2: 'question',
+      p3: { action: 'question' },
+      p4: { at: 'вчера', action: 'question' },
+      p5: { at: FROM + 1000, action: 'question' },
+    },
+  };
+  const text = buildDigest(state, { from: FROM, to: TO });
+  assert.match(text, /1 упоминание/);
+  assert.match(text, /Ответил: 1/);
+});
+
 test('в дайджесте нет тире и эмодзи-украшений', () => {
   const state = { since: 0, handled: handled([{ at: FROM + 1000, action: 'question' }]) };
   const text = buildDigest(state, { from: FROM, to: TO, paused: true, tokenDead: true });
@@ -168,6 +198,96 @@ test('протухший токен: дайджест всё равно уход
     assert.equal(digests.length, 2);
     assert.doesNotMatch(digests[0], /fsh mm login/);
     assert.match(digests[1], /fsh mm login/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('просьбы, ждущие снятия паузы, видно в дайджесте, а не «тихо»', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'digest-cmd-'));
+  try {
+    saveState(root, { since: 500, handled: {}, digestAt: TO - DAY - 1000 });
+    pause(root, 'отпуск');
+    const waitingPost = {
+      id: 'p1', channel_id: 'c1', user_id: 'u-other', message: '@amir почини', create_at: 1000, root_id: '',
+    };
+    const mm = mockMM();
+    mm.postsSince = async () => ({ posts: { p1: waitingPost } });
+    mm.channelMembers = async () => [{ channel_id: 'c1', mention_count: 1 }];
+
+    let clock = TO;
+    const digests = [];
+    await cmdMentions(ctxWith(mm, async (t) => { if (t.startsWith('Дайджест')) digests.push(t); }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      sleepImpl: async () => { clock += DAY + 1000; },
+      cycles: 2,
+      now: () => clock,
+      classify: async () => ({ kind: 'urgent-fix', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'high' }),
+    });
+
+    assert.equal(digests.length, 2);
+    // Первый дайджест ушёл до разбора поста, во втором просьба уже ждёт.
+    assert.doesNotMatch(digests[1].split('\n')[0], /тихо/);
+    assert.match(digests[1], /ждёт 1 просьба/);
+    assert.equal(loadState(root).handled.p1, undefined, 'запаузенный пост не помечен разобранным');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('упавший Telegram не съедает сутки: отметка стоит, следующий цикл шлёт снова', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'digest-cmd-'));
+  try {
+    const was = TO - DAY - 1000;
+    saveState(root, { since: 500, handled: {}, digestAt: was });
+    const sent = [];
+    let down = true;
+    await cmdMentions(ctxWith(mockMM(), async (t) => {
+      if (down) throw new Error('Telegram недоступен');
+      sent.push(t);
+    }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      sleepImpl: async () => { down = false; },
+      cycles: 2,
+      now: () => TO,
+    });
+
+    assert.equal(sent.length, 1, 'после падения дайджест уходит следующим циклом');
+    // Окно не уехало: повторная отправка накрыла те же сутки целиком.
+    assert.match(sent[0], new RegExp(`${String(new Date(was).getDate()).padStart(2, '0')}\\.`));
+    assert.equal(loadState(root).digestAt, TO);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('упавший Telegram: отметка не двигается, окно остаётся прежним', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'digest-cmd-'));
+  try {
+    const was = TO - DAY - 1000;
+    saveState(root, { since: 500, handled: {}, digestAt: was });
+    await cmdMentions(ctxWith(mockMM(), async () => { throw new Error('Telegram недоступен'); }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      sleepImpl: async () => {},
+      cycles: 1,
+      now: () => TO,
+    });
+    assert.equal(loadState(root).digestAt, was);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('отметка из будущего (часы перевели назад) не затыкает дайджест', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'digest-cmd-'));
+  try {
+    saveState(root, { since: 500, handled: {}, digestAt: TO + DAY });
+    assert.deepEqual(await runCycles(root, () => TO, 1), [], 'сразу дайджест не шлём');
+    assert.equal(loadState(root).digestAt, TO, 'отметка подтянута к текущему времени');
+    assert.equal((await runCycles(root, () => TO + DAY + 1000, 1)).length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
