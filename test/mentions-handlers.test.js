@@ -1,0 +1,201 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { handleMention } from '../src/mentions.js';
+import { pause } from '../src/pause.js';
+import { sanitizeIntent } from '../src/mentions.js';
+
+const OWN = 'u-own';
+const STRANGER = 'u-vasya';
+
+const post = (userId, message = 'поправь, пожалуйста', extra = {}) => ({
+  id: 'p1', user_id: userId, channel_id: 'c1', message, ...extra,
+});
+
+const tmpRoot = () => mkdtempSync(path.join(tmpdir(), 'fsh-mentions-'));
+
+// Один общий каркас зависимостей: тест меняет только то, что проверяет.
+function makeDeps(over = {}) {
+  const posts = [];
+  const reactions = [];
+  const deploys = [];
+  const fixes = [];
+  const prompts = [];
+  const deps = {
+    cfg: {
+      jira: { baseUrl: 'https://jira.example' },
+      mentions: { onVacationUntil: '2026-12-27', fallbackContact: '@emil.latypov' },
+    },
+    mm: {
+      post: async (channelId, message, { rootId = '' } = {}) => {
+        posts.push({ channelId, message, rootId });
+        return { id: `posted-${posts.length}` };
+      },
+      react: async (userId, postId, emoji) => { reactions.push({ userId, postId, emoji }); },
+    },
+    me: { id: 'me-1', username: 'amir' },
+    allowed: new Set([OWN]),
+    projectDir: tmpRoot(),
+    stateRoot: tmpRoot(),
+    enqueueFix: async (arg) => { fixes.push(arg); },
+    jira: () => ({ issue: async () => ({ fields: { status: { name: 'В ревью', statusCategory: { key: 'indeterminate' } } } }) }),
+    deploy: async (arg) => { deploys.push(arg); return { project: 'frontend', mr: 4242, deploy: { web_url: 'https://gl/pipe/1' } }; },
+    agent: async ({ prompt }) => { prompts.push(prompt); return { response: 'Смотри условие показа в Paywall.vue.', sessionId: null }; },
+    readSecret: () => '',
+    ...over,
+  };
+  return { deps, posts, reactions, deploys, fixes, prompts };
+}
+
+const lastText = (posts) => posts.at(-1)?.message ?? '';
+
+test('urgent-fix от чужого автора: отказ, enqueueFix не зван', async () => {
+  const { deps, posts, fixes } = makeDeps();
+  const res = await handleMention(post(STRANGER), sanitizeIntent({ kind: 'urgent-fix' }), deps);
+  assert.equal(fixes.length, 0);
+  assert.equal(res.replied, true);
+  assert.match(lastText(posts), /отпуск/i);
+  assert.match(lastText(posts), /27\.12/);
+  assert.match(lastText(posts), /@emil\.latypov/);
+});
+
+test('urgent-fix от своего: встаёт в очередь, в тред уходит «взял»', async () => {
+  const { deps, posts, fixes } = makeDeps();
+  const p = post(OWN, 'упал профиль на проде, FD-8096');
+  const res = await handleMention(p, sanitizeIntent({ kind: 'urgent-fix', taskKey: 'FD-8096', urgency: 'high' }), deps);
+  assert.equal(res.action, 'urgent-fix');
+  assert.equal(fixes.length, 1);
+  assert.equal(fixes[0].post.id, 'p1');
+  assert.equal(fixes[0].intent.taskKey, 'FD-8096');
+  assert.equal(posts.at(-1).rootId, 'p1');
+  assert.match(lastText(posts), /взял/i);
+});
+
+test('deploy от своего: runQaDeploy зван со слотом из intent', async () => {
+  const { deps, posts, deploys } = makeDeps();
+  const res = await handleMention(
+    post(OWN, 'выкати FD-8096 на dev3'),
+    sanitizeIntent({ kind: 'deploy', taskKey: 'FD-8096', branch: 'feature/FD-8096-paywall', slot: 3 }),
+    deps,
+  );
+  assert.equal(res.action, 'deploy');
+  assert.equal(deploys.length, 1);
+  assert.equal(deploys[0].slot, 3);
+  assert.equal(deploys[0].query, 'feature/FD-8096-paywall');
+  assert.equal(deploys[0].backend, false);
+  assert.match(lastText(posts), /dev3/);
+  assert.match(lastText(posts), /https:\/\/gl\/pipe\/1/);
+});
+
+test('deploy от чужого: отказ, деплой не запускается', async () => {
+  const { deps, posts, deploys } = makeDeps();
+  await handleMention(post(STRANGER, 'выкати на dev2'), sanitizeIntent({ kind: 'deploy', branch: 'feature/x', slot: 2 }), deps);
+  assert.equal(deploys.length, 0);
+  assert.match(lastText(posts), /отпуск/i);
+});
+
+test('deploy: ветка вроде HEAD или origin/master до команды не доходит', async () => {
+  for (const branch of ['HEAD', 'origin/master', 'refs/heads/master', '.']) {
+    const { deps, deploys, posts } = makeDeps();
+    const res = await handleMention(post(OWN, 'выкати'), sanitizeIntent({ kind: 'deploy', branch, slot: 1 }), deps);
+    assert.equal(deploys.length, 0, branch);
+    assert.equal(res.action, 'deploy-unclear', branch);
+    assert.match(lastText(posts), /что катить/i, branch);
+  }
+});
+
+test('question отвечает всем, включая чужих', async () => {
+  const { deps, posts, prompts } = makeDeps();
+  const res = await handleMention(post(STRANGER, 'почему не видно кнопку?'), sanitizeIntent({ kind: 'question' }), deps);
+  assert.equal(res.action, 'question');
+  assert.equal(res.replied, true);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /почему не видно кнопку\?/);
+  assert.equal(posts.at(-1).rootId, 'p1');
+  assert.match(lastText(posts), /Paywall\.vue/);
+});
+
+test('question в треде отвечает в корень треда', async () => {
+  const { deps, posts } = makeDeps();
+  await handleMention(post(STRANGER, 'а что с этим?', { root_id: 'root-9' }), sanitizeIntent({ kind: 'question' }), deps);
+  assert.equal(posts.at(-1).rootId, 'root-9');
+});
+
+test('fyi ставит реакцию eyes и ничего не пишет', async () => {
+  const { deps, posts, reactions } = makeDeps();
+  const res = await handleMention(post(STRANGER, 'релиз в 18:00'), sanitizeIntent({ kind: 'fyi' }), deps);
+  assert.deepEqual(res, { action: 'fyi', replied: false });
+  assert.equal(posts.length, 0);
+  assert.deepEqual(reactions, [{ userId: 'me-1', postId: 'p1', emoji: 'eyes' }]);
+});
+
+test('пауза: пишущее намерение не исполняется и ответа нет', async () => {
+  const { deps, posts, fixes, deploys } = makeDeps();
+  pause(deps.stateRoot, 'отпуск');
+  const fix = await handleMention(post(OWN, 'срочно поправь'), sanitizeIntent({ kind: 'urgent-fix' }), deps);
+  const dep = await handleMention(post(OWN, 'выкати'), sanitizeIntent({ kind: 'deploy', branch: 'feature/x' }), deps);
+  assert.equal(fixes.length, 0);
+  assert.equal(deploys.length, 0);
+  assert.equal(posts.length, 0);
+  assert.equal(fix.action, 'paused');
+  assert.equal(dep.action, 'paused');
+});
+
+test('пауза: вопрос только на чтение паузой не блокируется', async () => {
+  const { deps, prompts } = makeDeps();
+  pause(deps.stateRoot, 'отпуск');
+  const res = await handleMention(post(STRANGER, 'как проверить?'), sanitizeIntent({ kind: 'question' }), deps);
+  assert.equal(res.action, 'question');
+  assert.equal(prompts.length, 1);
+});
+
+test('сбой проверки стоп-файла валит обработчик, а не открывает выключатель', async () => {
+  const notADir = path.join(tmpRoot(), 'file');
+  writeFileSync(notADir, 'x');
+  const { deps, fixes } = makeDeps({ stateRoot: notADir });
+  await assert.rejects(
+    () => handleMention(post(OWN, 'срочно'), sanitizeIntent({ kind: 'urgent-fix' }), deps),
+    (err) => err.code === 'ENOTDIR',
+  );
+  assert.equal(fixes.length, 0);
+});
+
+test('задача до «В работе»: отвечает, что без автора не берётся', async () => {
+  const { deps, posts, deploys, prompts } = makeDeps({
+    jira: () => ({ issue: async () => ({ fields: { status: { name: 'К выполнению', statusCategory: { key: 'new' } } } }) }),
+  });
+  const res = await handleMention(post(OWN, 'выкати FD-8096 на dev1'), sanitizeIntent({ kind: 'deploy', taskKey: 'FD-8096', slot: 1 }), deps);
+  assert.equal(res.action, 'task-not-started');
+  assert.equal(deploys.length, 0);
+  assert.equal(prompts.length, 0);
+  assert.match(lastText(posts), /FD-8096/);
+  assert.match(lastText(posts), /без|не возьм/i);
+});
+
+test('задача «В работе»: кода ещё нет, тоже не берёмся', async () => {
+  const { deps, prompts } = makeDeps({
+    jira: () => ({ issue: async () => ({ fields: { status: { name: 'В работе', statusCategory: { key: 'indeterminate' } } } }) }),
+  });
+  const res = await handleMention(post(STRANGER, 'как это проверить, FD-8096?'), sanitizeIntent({ kind: 'question', taskKey: 'FD-8096' }), deps);
+  assert.equal(res.action, 'task-not-started');
+  assert.equal(prompts.length, 0);
+});
+
+test('срочный фикс контуром задачи не ограничен: статус не спрашивается', async () => {
+  let asked = 0;
+  const { deps, fixes } = makeDeps({
+    jira: () => ({ issue: async () => { asked += 1; return { fields: { status: { name: 'К выполнению', statusCategory: { key: 'new' } } } }; } }),
+  });
+  await handleMention(post(OWN, 'прод лежит, FD-8096'), sanitizeIntent({ kind: 'urgent-fix', taskKey: 'FD-8096' }), deps);
+  assert.equal(asked, 0);
+  assert.equal(fixes.length, 1);
+});
+
+test('упавший деплой отвечает в тред ошибкой, а не молчит', async () => {
+  const { deps, posts } = makeDeps({ deploy: async () => { throw new Error('пайплайн не стартовал'); } });
+  const res = await handleMention(post(OWN, 'выкати'), sanitizeIntent({ kind: 'deploy', branch: 'feature/x', slot: 2 }), deps);
+  assert.equal(res.action, 'deploy-failed');
+  assert.match(lastText(posts), /пайплайн не стартовал/);
+});

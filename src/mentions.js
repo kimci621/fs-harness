@@ -1,8 +1,13 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { STATE_ROOT } from './pause.js';
+import { STATE_ROOT, isPaused } from './pause.js';
 import { ISSUE_KEY } from './jira.js';
 import { renderTemplate } from './prompts.js';
+import { readSecret } from './secrets.js';
+import {
+  buildQaPrompt, fetchJiraTask, findTaskBranch, getBranchDiffStat,
+  parseQaResponse, runQaAgent, runQaDeploy, splitMessage,
+} from './commands/qa-bot.js';
 
 const stateFile = (root) => path.join(root, 'mentions.json');
 
@@ -122,4 +127,119 @@ export async function classifyMention(text, { runAgent, cwd } = {}) {
   } catch {
     return FYI();
   }
+}
+
+// Ветка пришла из чата: sanitizeIntent отсеял опасные символы, но «HEAD», «origin/master»,
+// «refs/heads/x» и одиночная «.» формально проходят, а деплоить их нечего.
+const deployable = (b) => Boolean(b)
+  && !/^(HEAD|FETCH_HEAD|ORIG_HEAD)$/.test(b)
+  && !b.startsWith('refs/')
+  && !b.startsWith('origin/')
+  && !/^\.+$/.test(b);
+
+// Статус до «В работе» включительно: кода ещё нет, браться за задачу без владельца не за что.
+// Категория new — это все «К выполнению»/бэклог, плюс сам статус «В работе» по имени.
+const notStarted = (status) => status?.statusCategory?.key === 'new'
+  || /^(в работе|in progress)$/i.test(status?.name ?? '');
+
+// «2026-12-27» → «27.12»: дата уходит в текст человеку, а не в сравнение.
+const untilText = (raw) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw ?? ''));
+  return m ? `${m[3]}.${m[2]}` : '';
+};
+
+const refusal = (cfg) => {
+  const until = untilText(cfg?.mentions?.onVacationUntil);
+  const contact = cfg?.mentions?.fallbackContact || '';
+  return [
+    `Я в отпуске${until ? ` до ${until}` : ''}, правки и деплой по просьбе не делаю.`,
+    contact ? `Срочное: ${contact}.` : '',
+  ].filter(Boolean).join(' ');
+};
+
+// Что бот делает с распознанным намерением. Исполняется только ветка по intent.kind:
+// текст поста сюда попадает как данные (вопрос агенту), командой он не становится.
+export async function handleMention(post, intent, deps) {
+  const {
+    cfg, mm, me, allowed = new Set(), projectDir, enqueueFix,
+    stateRoot = STATE_ROOT,
+    jira,
+    agent = runQaAgent,
+    deploy = runQaDeploy,
+    readSecret: readSecretImpl = readSecret,
+  } = deps;
+
+  const rootId = post.root_id || post.id;
+  const reply = async (text) => {
+    for (const chunk of splitMessage(text)) await mm.post(post.channel_id, chunk, { rootId });
+  };
+
+  if (intent.kind === 'fyi') {
+    await mm.react(me.id, post.id, 'eyes');
+    return { action: 'fyi', replied: false };
+  }
+
+  const writing = intent.kind === 'deploy' || intent.kind === 'urgent-fix';
+  // Стоп-файл проверяется до всего остального и его ошибку мы не глушим:
+  // выключатель, который открывается при сбое stat, не выключатель.
+  if (writing && isPaused(stateRoot)) return { action: 'paused', replied: false };
+
+  if (writing && !allowed.has(post.user_id)) {
+    await reply(refusal(cfg));
+    return { action: 'declined', replied: true };
+  }
+
+  // Срочный фикс по определению про поломку в выкаченном коде, статусом задачи он не ограничен.
+  if (intent.taskKey && intent.kind !== 'urgent-fix') {
+    if (typeof jira !== 'function') throw new TypeError('handleMention: не передан deps.jira');
+    const issue = await jira().issue(intent.taskKey);
+    if (notStarted(issue?.fields?.status)) {
+      await reply(`${intent.taskKey} ещё не в работе — без меня за неё не возьмусь. Вернусь и сделаю.`);
+      return { action: 'task-not-started', replied: true };
+    }
+  }
+
+  if (intent.kind === 'urgent-fix') {
+    await enqueueFix({ post, intent });
+    await reply('Взял. Напишу сюда, как будет готово.');
+    return { action: 'urgent-fix', replied: true };
+  }
+
+  if (intent.kind === 'deploy') {
+    const query = deployable(intent.branch) ? intent.branch : intent.taskKey;
+    if (!query) {
+      await reply('Не понял, что катить: назови ветку или задачу.');
+      return { action: 'deploy-unclear', replied: true };
+    }
+    const label = intent.backend ? 'бэкенд' : 'фронт';
+    try {
+      const res = await deploy({ query, slot: intent.slot, backend: intent.backend });
+      const link = res.deploy?.web_url || res.pipeline?.web_url || '';
+      await reply(`Выкатил ${label}: \`${query}\` → dev${intent.slot}, MR \`!${res.mr}\`${link ? `\n${link}` : ''}`);
+      return { action: 'deploy', replied: true };
+    } catch (err) {
+      await reply(`Деплой ${label} \`${query}\` упал: ${err.message}`);
+      return { action: 'deploy-failed', replied: true };
+    }
+  }
+
+  // question: контекст задачи и ответ агента только на чтение. Отвечаем всем.
+  const task = intent.taskKey
+    ? await fetchJiraTask({ cfg, jira }, intent.taskKey, { readSecretImpl })
+    : { summary: '', description: '', technicalDetails: '' };
+  const branch = intent.taskKey ? findTaskBranch(projectDir, intent.taskKey) : null;
+  const { response } = await agent({
+    prompt: buildQaPrompt({
+      taskKey: intent.taskKey ?? '',
+      taskSummary: task.summary,
+      taskDescription: task.description,
+      technicalDetails: task.technicalDetails,
+      branch: branch ?? '',
+      diffStat: getBranchDiffStat(projectDir, branch) ?? '',
+      question: post.message ?? '',
+    }),
+    cwd: projectDir,
+  });
+  await reply(parseQaResponse(response).cleanResponse);
+  return { action: 'question', replied: true };
 }
