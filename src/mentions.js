@@ -84,32 +84,42 @@ const URGENCIES = ['low', 'high'];
 const BRANCH_RE = /^[\w./-]{1,100}$/;
 const okBranch = (b) => BRANCH_RE.test(b) && !b.startsWith('-') && !b.includes('..');
 
+const FYI = () => ({ kind: 'fyi', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'low' });
+
 // Единственное место, где значения из чата становятся доверенными: всё, что не прошло
 // проверку, схлопывается в безопасный дефолт, поля сверх схемы не проходят вовсе.
 export function sanitizeIntent(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const key = typeof r.taskKey === 'string' ? r.taskKey.trim().toUpperCase() : '';
   const branch = typeof r.branch === 'string' ? r.branch : '';
+  // Слот не угадываем: «выкати на dev12» с молчаливой заменой на 1 затрёт чужой стенд,
+  // поэтому заданный, но негодный слот — отказ целиком, и только отсутствие слота даёт 1.
+  const slotGiven = r.slot !== undefined && r.slot !== null;
+  const slotOk = Number.isInteger(r.slot) && r.slot >= 1 && r.slot <= 10;
+  if (slotGiven && !slotOk) return FYI();
   return {
     kind: KINDS.includes(r.kind) ? r.kind : 'fyi',
     taskKey: ISSUE_KEY.test(key) ? key : null,
     branch: okBranch(branch) ? branch : null,
-    slot: Number.isInteger(r.slot) && r.slot >= 1 && r.slot <= 10 ? r.slot : 1,
+    slot: slotOk ? r.slot : 1,
     backend: r.backend === true,
     urgency: URGENCIES.includes(r.urgency) ? r.urgency : 'low',
   };
 }
 
 // Классификатор: дешёвый read-only агент читает пост и возвращает запись схемы.
-// Любая осечка (упал, ответил текстом, вернул мусор) — это fyi: предохранитель схемы,
-// после которого ни одна ветка действий не запускается.
+// Осечка самого агента (упал, ответил текстом, вернул мусор) — это fyi: предохранитель
+// схемы, после которого ни одна ветка действий не запускается. Сломанная конфигурация
+// (битый шаблон, не переданный runAgent) под предохранитель не попадает: такое надо
+// чинить, а не тихо отвечать fyi неделю подряд.
 export async function classifyMention(text, { runAgent, cwd } = {}) {
+  if (typeof runAgent !== 'function') throw new TypeError('classifyMention: не передан runAgent');
+  const { text: prompt } = renderTemplate('classify-mention', { text: String(text ?? '') });
   try {
-    const { text: prompt } = renderTemplate('classify-mention', { text: String(text ?? '') });
     const { response } = await runAgent({ prompt, cwd });
     const body = String(response ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     return sanitizeIntent(JSON.parse(body));
   } catch {
-    return sanitizeIntent({});
+    return FYI();
   }
 }

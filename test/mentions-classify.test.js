@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { renderTemplate } from '../src/prompts.js';
 import { classifyMention, sanitizeIntent } from '../src/mentions.js';
 
 const FYI = { kind: 'fyi', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'low' };
@@ -16,12 +18,20 @@ test('sanitizeIntent: kind только из набора', () => {
   assert.equal(sanitizeIntent({ kind: 123 }).kind, 'fyi');
 });
 
-test('sanitizeIntent: slot — целое 1..10, иначе 1', () => {
+test('sanitizeIntent: слот не задан — дефолтный 1', () => {
+  assert.equal(sanitizeIntent({ kind: 'deploy' }).slot, 1);
+  assert.equal(sanitizeIntent({ kind: 'deploy' }).kind, 'deploy');
+  assert.equal(sanitizeIntent({ kind: 'deploy', slot: null }).slot, 1);
+  assert.equal(sanitizeIntent({ kind: 'deploy', slot: null }).kind, 'deploy');
   assert.equal(sanitizeIntent({ kind: 'deploy', slot: 3 }).slot, 3);
-  assert.equal(sanitizeIntent({ kind: 'deploy', slot: 99 }).slot, 1);
-  assert.equal(sanitizeIntent({ kind: 'deploy', slot: 0 }).slot, 1);
-  assert.equal(sanitizeIntent({ kind: 'deploy', slot: 2.5 }).slot, 1);
-  assert.equal(sanitizeIntent({ kind: 'deploy', slot: '3' }).slot, 1);
+  assert.equal(sanitizeIntent({ kind: 'deploy', slot: 10 }).slot, 10);
+});
+
+test('sanitizeIntent: слот задан, но негодный — отказ целиком, а не чужой стенд', () => {
+  // dev12 молча превращать в dev1 нельзя: затрём чужой стенд.
+  for (const slot of [99, 12, 0, -1, 2.5, '3', 'dev2', {}]) {
+    assert.deepEqual(sanitizeIntent({ kind: 'deploy', taskKey: 'FD-8096', slot }), FYI, `slot=${JSON.stringify(slot)}`);
+  }
 });
 
 test('sanitizeIntent: ветка с посторонними символами выбрасывается', () => {
@@ -81,6 +91,24 @@ test('classifyMention: JSON в ```-блоке разбирается', async () 
 test('classifyMention: не-JSON от агента становится fyi', async () => {
   const runAgent = async () => ({ response: 'Конечно! Сейчас всё сделаю.' });
   assert.deepEqual(await classifyMention('привет', { runAgent, cwd: '/tmp' }), FYI);
+});
+
+test('classifyMention: не переданный runAgent — падение, а не тихий fyi', async () => {
+  // Опечатка в проводе не должна оборачиваться неделей молчаливых fyi.
+  await assert.rejects(() => classifyMention('привет'), /не передан runAgent/);
+  await assert.rejects(() => classifyMention('привет', { cwd: '/tmp' }), /не передан runAgent/);
+  await assert.rejects(() => classifyMention('привет', { runAgent: 'claude' }), /не передан runAgent/);
+});
+
+test('classifyMention: промпт рендерится до вызова агента и не попадает под предохранитель', async () => {
+  // renderTemplate вне try: сломанный шаблон — ошибка конфигурации, её чинят, а не глушат.
+  const src = readFileSync(new URL('../src/mentions.js', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('export async function classifyMention'));
+  assert.ok(body.indexOf('renderTemplate(') < body.indexOf('try {'), 'renderTemplate должен быть до try');
+  // Шаблон действительно существует и объявляет ровно ту переменную, которую мы передаём.
+  const tpl = renderTemplate('classify-mention', { text: 'привет' });
+  assert.deepEqual(tpl.missing, []);
+  assert.ok(tpl.text.includes('<post>\nпривет\n</post>'));
 });
 
 test('classifyMention: падение агента становится fyi', async () => {
