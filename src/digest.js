@@ -33,20 +33,26 @@ const plural = (n, one, few, many) => {
   return many;
 };
 
+// Единственное число: 1 и 21 просьба ждёт, 11 просьб ждут.
+const singular = (n) => n % 10 === 1 && n % 100 !== 11;
+
 const mentions = (n) => `${n} ${plural(n, 'упоминание', 'упоминания', 'упоминаний')}`;
+const requests = (n) => `${singular(n) ? 'ждёт' : 'ждут'} ${n} ${plural(n, 'просьба', 'просьбы', 'просьб')}`;
 
 // Итог первой строкой. На паузе «тихо» сказать нельзя: просьбы копятся без ответа, и это
 // ровно тот случай, когда владелец по дайджесту решает, жив ли бот.
+// waiting === null — ждущих ещё не считали (дайджест ушёл до первого опроса чата).
 function headline(total, paused, waiting) {
   if (!paused) return total ? `разобрал ${mentions(total)}.` : 'тихо, ни одного упоминания.';
   const parts = ['на паузе'];
-  if (waiting) parts.push(`${waiting === 1 ? 'ждёт' : 'ждут'} ${waiting} ${plural(waiting, 'просьба', 'просьбы', 'просьб')}`);
+  if (waiting === null) parts.push('ждущие просьбы не посчитаны');
+  else if (waiting) parts.push(requests(waiting));
   if (total) parts.push(`разобрал ${mentions(total)}`);
-  if (!waiting && !total) parts.push('новых просьб не было');
+  if (parts.length === 1) parts.push('новых просьб не было');
   return `${parts.join(', ')}.`;
 }
 
-export function buildDigest(state,{ from, to, paused = false, tokenDead = false, waiting = 0 } = {}) {
+export function buildDigest(state, { from, to, paused = false, tokenDead = false, waiting = 0 } = {}) {
   const counts = { replied: 0, deployed: 0, fixed: 0, failed: 0, quiet: 0, other: 0 };
   let total = 0;
   for (const entry of Object.values(state.handled ?? {})) {

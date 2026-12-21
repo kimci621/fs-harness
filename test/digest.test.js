@@ -78,6 +78,22 @@ test('на паузе итог не врёт «тихо»: первой стро
   assert.match(first, /ждут 3 просьбы/);
 });
 
+test('число ждущих просьб склоняется вместе с глаголом', () => {
+  const head = (waiting) => buildDigest({ since: 0, handled: {} }, { from: FROM, to: TO, paused: true, waiting }).split('\n')[0];
+  assert.match(head(1), /ждёт 1 просьба/);
+  assert.match(head(2), /ждут 2 просьбы/);
+  assert.match(head(5), /ждут 5 просьб/);
+  assert.match(head(11), /ждут 11 просьб/);
+  assert.match(head(21), /ждёт 21 просьба/);
+  assert.match(head(22), /ждут 22 просьбы/);
+});
+
+test('ждущих не посчитали: дайджест не врёт, что просьб не было', () => {
+  const [first] = buildDigest({ since: 0, handled: {} }, { from: FROM, to: TO, paused: true, waiting: null }).split('\n');
+  assert.match(first, /не посчитан/);
+  assert.doesNotMatch(first, /не было/);
+});
+
 test('на паузе без ждущих просьб итог тоже не «тихо»', () => {
   const [first] = buildDigest({ since: 0, handled: {} }, { from: FROM, to: TO, paused: true }).split('\n');
   assert.match(first, /на паузе/);
@@ -227,7 +243,9 @@ test('просьбы, ждущие снятия паузы, видно в дай
     });
 
     assert.equal(digests.length, 2);
-    // Первый дайджест ушёл до разбора поста, во втором просьба уже ждёт.
+    // Первый дайджест ушёл до разбора поста: ждущих ещё не считали, и врать про них нельзя.
+    assert.match(digests[0].split('\n')[0], /на паузе, ждущие просьбы не посчитаны/);
+    // Во втором просьба уже ждёт.
     assert.doesNotMatch(digests[1].split('\n')[0], /тихо/);
     assert.match(digests[1], /ждёт 1 просьба/);
     assert.equal(loadState(root).handled.p1, undefined, 'запаузенный пост не помечен разобранным');

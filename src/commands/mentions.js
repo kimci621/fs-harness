@@ -147,6 +147,9 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   // хранит только since и handled, а помечать запаузенный пост обработанным нельзя. После
   // перезапуска человек получит эту строку ещё раз. Апгрейд: третье поле в состоянии.
   const toldAboutPause = new Set();
+  // До первого опроса чата ждущих посчитать не из чего: после перезапуска при поднятой паузе
+  // множество пусто, хотя просьбы ждут. Дайджест в этом случае говорит «не посчитаны».
+  let scanned = false;
 
   // Дайджест уходит до опроса чата: мёртвый токен не должен отменять единственную строку,
   // по которой владелец вообще узнаёт, что бот ещё жив.
@@ -159,7 +162,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       return;
     }
     if (to - state.digestAt < DIGEST_MS) return;
-    const text = buildDigest(state, { from: state.digestAt, to, paused, tokenDead, waiting: toldAboutPause.size });
+    const waiting = scanned ? toldAboutPause.size : null;
+    const text = buildDigest(state, { from: state.digestAt, to, paused, tokenDead, waiting });
     // Отметку двигаем только если сообщение ушло: иначе эти сутки не попадут ни в один дайджест,
     // окно уедет вместе с отметкой. Упал Telegram — следующий цикл повторит то же окно.
     if (!await safeNotify(text)) return;
@@ -248,6 +252,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
         }
         handledCount++;
       }
+      // Окно разобрано: с этого момента ждущие паузы просьбы посчитаны и их можно показывать.
+      scanned = true;
 
       // Счётчик упоминаний гасим сами и только там, где разобрали всё окно канала.
       // Под той же защитой, что и опрос: протухший токен — это пауза, а не смерть демона.
