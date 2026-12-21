@@ -552,7 +552,7 @@ export const COMMANDS = [
   },
   {
     name: 'auto',
-    usage: 'auto <KEY> | status [KEY] | stop <KEY>',
+    usage: 'auto <KEY> | status [KEY] | stop <KEY> | pause | resume',
     description: 'Сквозной автомат жизненного цикла задачи: от Jira до MR, CI и тредов',
     example: 'fsh auto FD-7647',
     // Без MCP: запуск и остановка автомата — решение человека.

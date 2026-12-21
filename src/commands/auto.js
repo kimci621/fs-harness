@@ -3,6 +3,7 @@ import { sumCosts } from '../costs.js';
 import { CliError } from '../errors.js';
 import { finish } from '../output.js';
 import { ISSUE_KEY } from '../jira.js';
+import { pause, resume } from '../pause.js';
 
 export async function cmdAuto(ctx, args = [], opts = {}) {
   const [subOrKey, maybeKey] = args;
@@ -72,10 +73,28 @@ export async function cmdAuto(ctx, args = [], opts = {}) {
     return { ok: true, key, stopped: true, state: stopped };
   }
 
+  if (subOrKey === 'pause') {
+    const file = pause(opts.stateRoot, opts.message);
+    const out = { ok: true, paused: true, file };
+    if (opts.asObject) return out;
+    if (opts.json) return finish(true, out);
+    console.log(`⏸ Автономный режим на паузе. Файл: ${file}`);
+    return out;
+  }
+
+  if (subOrKey === 'resume') {
+    const resumed = resume(opts.stateRoot);
+    const out = { ok: true, resumed };
+    if (opts.asObject) return out;
+    if (opts.json) return finish(true, out);
+    console.log(resumed ? '▶ Пауза снята.' : 'Паузы не было.');
+    return out;
+  }
+
   // fsh auto <KEY>
   const key = subOrKey;
   if (!key || !ISSUE_KEY.test(key)) {
-    throw new CliError('Использование: fsh auto <KEY> | fsh auto status [KEY] | fsh auto stop <KEY>', 1, 'usage');
+    throw new CliError('Использование: fsh auto <KEY> | fsh auto status [KEY] | fsh auto stop <KEY> | fsh auto pause | fsh auto resume', 1, 'usage');
   }
 
   // При прямом вызове fsh auto <KEY> разрешаем запуск даже если в глобальном конфиге automation.enabled: false
