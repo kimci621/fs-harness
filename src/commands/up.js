@@ -11,6 +11,12 @@ import { syncMainBranches } from '../branch-sync.js';
 
 export const TOKEN_FILE = path.join(homedir(), '.tg_fs_harness_bot');
 export const BRANCH_SYNC_INTERVAL_MS = 60 * 60 * 1000;
+const RESTART_DELAYS_MS = [30_000, 60_000, 120_000, 300_000];
+const STABLE_RUN_MS = 10 * 60 * 1000;
+const ALERT_ATTEMPT = 5;
+
+// Пауза перед перезапуском: растёт и упирается в последнюю ступень.
+export const restartDelayMs = (attempt) => RESTART_DELAYS_MS[Math.min(attempt, RESTART_DELAYS_MS.length - 1)];
 
 export function cmdUp(opts = {}, deps = {}) {
   const {
@@ -25,6 +31,8 @@ export function cmdUp(opts = {}, deps = {}) {
     syncImpl = syncMainBranches,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
+    now = () => Date.now(),
+    notify = async () => {},
   } = deps;
 
   if (!Array.isArray(branchRepos) || branchRepos.some((d) => typeof d !== 'string')) {
@@ -52,9 +60,14 @@ export function cmdUp(opts = {}, deps = {}) {
   }
 
   const [node, script] = argv;
+  const start = (args) => spawn(node, [script, ...args], { env: childEnv, stdio: 'inherit' });
   const children = commandList.map((args) => ({
     name: args.join(' '),
-    proc: spawn(node, [script, ...args], { env: childEnv, stdio: 'inherit' }),
+    args,
+    proc: start(args),
+    attempt: 0,
+    startedAt: now(),
+    timer: null,
   }));
   log(`fsh up: ${children.map((c) => `${c.name} (pid ${c.proc.pid})`).join(', ')}. Ctrl+C — остановить.`);
 
@@ -73,6 +86,12 @@ export function cmdUp(opts = {}, deps = {}) {
   const stopAll = (sig = 'SIGTERM') => {
     stopping = true;
     clearTimer(syncTimer);
+    // Процесс, ждущий перезапуска, сам уже не выйдет: закрываем его учёт здесь.
+    for (const c of children) {
+      clearTimer(c.timer);
+      c.onStop?.();
+      c.onStop = null;
+    }
     for (const { proc } of children) if (proc.exitCode === null && proc.signalCode === null) proc.kill(sig);
   };
   onSignal('SIGINT', () => stopAll('SIGINT'));
@@ -81,18 +100,44 @@ export function cmdUp(opts = {}, deps = {}) {
   return new Promise((resolve, reject) => {
     let left = children.length;
     let failed = false;
-    for (const { name, proc } of children) {
-      proc.on('exit', (code, signal) => {
+    const done = () => {
+      if (--left === 0) {
+        if (failed) reject(new CliError('fsh up: процесс упал, остановлены все.', 1, 'child_failed'));
+        else resolve({ ok: true });
+      }
+    };
+    const watchExit = (c) => {
+      c.proc.on('exit', (code, signal) => {
+        const { name } = c;
+        if (!stopping && opts.auto) {
+          if (now() - c.startedAt >= STABLE_RUN_MS) c.attempt = 0;
+          const delay = restartDelayMs(c.attempt);
+          c.attempt++;
+          const what = signal ?? `код ${code}`;
+          log(`fsh up: ${name} завершился (${what}) — перезапуск через ${delay / 1000} с (попытка ${c.attempt}).`);
+          if (c.attempt === ALERT_ATTEMPT) {
+            const msg = `fsh up: ${name} упал ${c.attempt} раз подряд, поднимаю дальше, но что-то не так.`;
+            log(msg);
+            notify(msg).catch((err) => log(`fsh up: Telegram не ушёл - ${err.message}`));
+          }
+          c.onStop = done;
+          c.timer = setTimer(() => {
+            c.onStop = null;
+            if (stopping) return;
+            c.startedAt = now();
+            c.proc = start(c.args);
+            watchExit(c);
+          }, delay);
+          return;
+        }
         if (!stopping) {
           failed = true;
           log(`fsh up: ${name} завершился (${signal ?? `код ${code}`}) — гашу остальных.`);
           stopAll();
         }
-        if (--left === 0) {
-          if (failed) reject(new CliError('fsh up: процесс упал, остановлены все.', 1, 'child_failed'));
-          else resolve({ ok: true });
-        }
+        done();
       });
-    }
+    };
+    children.forEach(watchExit);
   });
 }

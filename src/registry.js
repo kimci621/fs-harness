@@ -46,6 +46,7 @@ import { cmdConfig } from './config-cmd.js';
 import { CliError } from './errors.js';
 import { runSingle } from './locks.js';
 import { cmdUp } from './commands/up.js';
+import { getTelegramTarget, postTelegram } from './notify.js';
 import { cmdQaBot } from './commands/qa-bot.js';
 
 // Единый реестр команд — single source of truth для CLI и MCP.
@@ -534,7 +535,13 @@ export const COMMANDS = [
     usage: 'up',
     description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; Ctrl+C гасит всё',
     example: 'fsh up',
-    run: (ctx, args, opts) => cmdUp(opts, { branchRepos: ctx.cfg.branchSync.repos }),
+    run: (ctx, args, opts) => cmdUp(opts, {
+      branchRepos: ctx.cfg.branchSync.repos,
+      notify: async (text) => {
+        const t = getTelegramTarget(ctx.cfg);
+        if (t) await postTelegram(t, text);
+      },
+    }),
   },
   {
     name: 'qa-bot',
