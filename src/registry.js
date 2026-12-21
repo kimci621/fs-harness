@@ -48,6 +48,7 @@ import { runSingle } from './locks.js';
 import { cmdUp } from './commands/up.js';
 import { getTelegramTarget, postTelegram } from './notify.js';
 import { cmdQaBot } from './commands/qa-bot.js';
+import { cmdMentions } from './commands/mentions.js';
 
 // Единый реестр команд — single source of truth для CLI и MCP.
 // Добавил запись сюда → команда появляется в dispatch, help, agent-guide и MCP tools/list.
@@ -549,6 +550,14 @@ export const COMMANDS = [
     description: 'Бот тестировщика в личке Mattermost: контекст задачи Jira, ответы по коду и флагам (агент только читает), тег при багах, деплой на dev',
     example: 'fsh qa-bot',
     run: (ctx, args, opts) => runSingle('qa-bot', () => cmdQaBot(opts)),
+  },
+  {
+    name: 'mentions',
+    usage: 'mentions [--daemon]',
+    description: 'Упоминания владельца в Mattermost: вопрос — ответ агента по задаче, просьба выкатить или срочно починить — только от логинов из mentions.allowed, остальное — реакция; без --daemon один проход',
+    example: 'fsh mentions --daemon',
+    // Без MCP: слушатель отвечает в чат от имени человека, запускать его решает человек.
+    run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts)),
   },
   {
     name: 'auto',

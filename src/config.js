@@ -118,6 +118,22 @@ export const DEFAULTS = {
   // Автоматизация сквозного цикла задачи (fsh auto / watch daemon --auto-execute).
   // enabled по умолчанию строго false: без явного включения ни одна задача не выполняется автоматически.
   automation: { enabled: false, autoStart: false, maxCostPerTask: 2.0, maxRetries: 3, maxSteps: 30 },
+  // Слушатель упоминаний владельца в Mattermost (fsh mentions, fsh up --auto).
+  // allowed — логины MM, по чьей просьбе бот правит код и катит стенды; пустой список: не может
+  // никто, режим остаётся только отвечающим. onVacationUntil и fallbackContact уходят в текст
+  // отказа, maxFixesPerDay — потолок срочных фиксов в сутки.
+  mentions: {
+    enabled: false,
+    intervalSeconds: 300,
+    allowed: [
+      'oksana', 'kirill.dmitriev', 'amkopyt', 'evgeniyzherelevich', 'emil.latypov',
+      'anatoliy_konev', 'nata_lio', 'valeriya.lisitskaya', 'viktor.grishchenko',
+    ],
+    maxFixesPerDay: 3,
+    onVacationUntil: '2026-12-27',
+    fallbackContact: '@emil.latypov',
+    restartBackoffSeconds: [30, 60, 120, 300],
+  },
   // Флоу задачи в Jira для task start/submit. startStatus — куда start переводит задачу (пусто — не трогает);
   // requiredFields — поля, без которых submit не отправит в ревью; selfFields — поля-пользователи,
   // которые submit заполняет мной, если пусты; mrBlocks — заголовки, обязательные в описании MR.
@@ -322,6 +338,7 @@ export function loadConfig(env = process.env, { project, file, cwd } = {}) {
     branchSync: { ...DEFAULTS.branchSync, ...(v2.branchSync || {}) },
     ci: { ...DEFAULTS.ci, ...(v2.ci || {}), ...(p.ci || {}) },
     automation: { ...DEFAULTS.automation, ...(v2.automation || {}), ...(p.automation || {}) },
+    mentions: { ...DEFAULTS.mentions, ...(v2.mentions || {}), ...(p.mentions || {}) },
     taskFlow: { ...DEFAULTS.taskFlow, ...(v2.taskFlow || {}), ...(p.taskFlow || {}) },
     telegram: { ...DEFAULTS.telegram, ...(v2.telegram || {}), ...(p.telegram || {}) },
     mattermost: {
