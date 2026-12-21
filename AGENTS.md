@@ -41,11 +41,11 @@ src/secrets.js          ключи: env → keychain (security) → файл (~/
 src/notify.js           уведомления в Telegram: runMessage + postTelegram (Bot API), fetch инжектируется
 src/watch.js            watcher: снимок моих MR (треды ко мне, файлы конфликта, отставание), diffSnapshots → три события; состояние в ~/.local/state/fs-harness/watch; проверка секретов демона
 src/queue.js            очередь заданий для fsh worker (watcher в неё больше не пишет): ключ идемпотентности (source:kind:mr:sha), TTL, чтение и уборка; ~/.local/state/fs-harness/queue
-src/commands/up.js      fsh up: bot, watch --daemon, qa-bot дочерними процессами + часовой таймер синхронизации главных веток; --auto добавляет mentions --daemon и --auto-resolve и перезапускает упавшего ребёнка вместо остановки всех
+src/commands/up.js      fsh up: bot, watch --daemon, qa-bot дочерними процессами + часовой таймер синхронизации главных веток; --auto добавляет mentions --daemon и --auto-resolve, ставит детям FS_HARNESS_AUTO=1 и перезапускает упавшего ребёнка вместо остановки всех; --dry-run печатает состав режима и ничего не запускает
 src/mentions.js         слушатель упоминаний: сбор постов (mention_count + личка + свои треды), состояние в ~/.local/state/fs-harness/mentions.json (атомарная запись), классификатор поста в жёсткую схему (sanitizeIntent), ветки ответа (question/deploy/urgent-fix/fyi)
-src/commands/mentions.js fsh mentions: цикл, белый список логинов в id, водораздел since, суточный лимит фиксов, пауза на мёртвом токене MM, алерты и дневной дайджест в Telegram
+src/commands/mentions.js fsh mentions: выключатель mentions.enabled (обходится только FS_HARNESS_AUTO от up --auto), цикл, белый список логинов в id, водораздел since, суточный лимит фиксов, пауза на мёртвом токене MM, алерты и дневной дайджест в Telegram
 src/digest.js           сборка текста дневного дайджеста из mentions.json: чистая функция, ни файлов, ни сети
-src/cross-review.js     мягкий шаг my-review перед пушем: порог по своим коммитам рана (ownDiffStat), claude -p /my-review, причина пропуска вместо падения
+src/cross-review.js     мягкий шаг my-review перед пушем целиком (crossReviewStep): порог по своим коммитам рана (ownDiffStat) или по готовому диффу решения (diffStat, так считает conflict), claude -p /my-review, коммит правок скилла по отпечатку грязного worktree, причина пропуска вместо падения. Зовут его urgent-fix всегда, threads и conflict - только при opts.crossReview (автономный режим)
 src/pause.js            стоп-файл ~/.local/state/fs-harness/PAUSE: isPaused/pause/resume (fsh auto pause|resume); ошибка кроме ENOENT пробрасывается
 src/actions/urgent-fix.js срочная правка по посту из Mattermost: ветка своего MR или fix/<KEY>-<слаг>, кросс-ревью, checks, судья acceptance, push, MR и ответ в тред; makeRunFix - мост от слушателя
 src/prompts/voice.md    манера речи владельца: подставляется переменной voice в любой промпт, который её объявил (prompts.js: voiceText)
