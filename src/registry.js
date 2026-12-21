@@ -349,7 +349,7 @@ export const COMMANDS = [
     name: 'doctor',
     usage: 'doctor [--daemon] [--auto]',
     description: 'Самодиагностика: glab, конфиг, API, git, агенты; --auto — проверка перед отъездом',
-    example: 'fsh doctor --auto',
+    example: 'fsh doctor',
     run: (ctx, args, opts) => cmdDoctor({
       repo: opts.repo || ctx.cfg.repo,
       host: opts.host || ctx.cfg.host,

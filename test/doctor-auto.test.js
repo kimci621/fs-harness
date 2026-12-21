@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { daemonSecretIssues } from '../src/watch.js';
-import { autoReadiness } from '../src/commands/doctor.js';
+import { autoReadiness, mattermostCheck } from '../src/commands/doctor.js';
 
 const cfgAuto = {
   mattermost: { baseUrl: 'https://mm.example' },
@@ -102,4 +102,78 @@ test('секреты: конфиги проектов проверяются в�
   assert.equal(c.ok, false);
   assert.equal(c.critical, true);
   assert.match(c.detail, /FS_HARNESS_JIRA/);
+});
+
+// --- раунд 2: находки ревьюера ---
+
+test('сон: caffeinate уже держит сеанс — пункт зелёный', () => {
+  const out = ' sleep                1 (sleep prevented by powerd, Google Chrome, caffeinate)\n';
+  const c = pick(autoReadiness({ ...base, pmsetOut: out }), 'авто: сон');
+  assert.equal(c.ok, true);
+  assert.match(c.detail, /caffeinate/);
+});
+
+test('сон: держат только Chrome и powerd — предупреждение называет держателей', () => {
+  const out = ' sleep                1 (sleep prevented by powerd, Google Chrome)\n';
+  const c = pick(autoReadiness({ ...base, pmsetOut: out }), 'авто: сон');
+  assert.equal(c.ok, false);
+  assert.equal(c.critical, false);
+  assert.match(c.detail, /Google Chrome/);
+  assert.match(c.detail, /caffeinate -s/);
+});
+
+test('секреты: зелёный пункт перечисляет только то, что проверялось', () => {
+  const checks = autoReadiness({
+    ...base,
+    cfg: { mattermost: { baseUrl: 'https://mm.example' }, telegram: { chat_id: '1' }, mentions: cfgAuto.mentions },
+    env: { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't', GITLAB_TOKEN: 't' },
+  });
+  const c = pick(checks, 'авто: секреты');
+  assert.equal(c.ok, true);
+  assert.doesNotMatch(c.detail, /Jira/);
+  assert.match(c.detail, /Mattermost/);
+});
+
+test('секреты: без mattermost.baseUrl пункт критически падает', () => {
+  const c = pick(autoReadiness({ ...base, cfg: { ...cfgAuto, mattermost: {} } }), 'авто: секреты');
+  assert.equal(c.ok, false);
+  assert.equal(c.critical, true);
+  assert.match(c.detail, /mattermost\.baseUrl/);
+});
+
+test('отпуск: дата не в формате YYYY-MM-DD — провал, а не «ещё не прошла»', () => {
+  const checks = autoReadiness({ ...base, cfg: { ...cfgAuto, mentions: { ...cfgAuto.mentions, onVacationUntil: '27.12.2026' } } });
+  const c = pick(checks, 'авто: отпуск');
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /YYYY-MM-DD/);
+});
+
+test('отпуск: сегодня считается по местной дате, а не по UTC', () => {
+  // 21 декабря 22:00 UTC — в Москве уже 22-е. Отпуск «до 21-го» просрочен, «до 22-го» нет.
+  const now = new Date('2026-12-21T22:00:00Z');
+  const day = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const vacation = (until) => pick(autoReadiness({ ...base, now, cfg: { ...cfgAuto, mentions: { ...cfgAuto.mentions, onVacationUntil: until } } }), 'авто: отпуск');
+  const yesterday = day(new Date(now.getTime() - 24 * 3600 * 1000));
+  assert.equal(vacation(day(now)).ok, true, `сегодня по месту: ${day(now)}`);
+  assert.equal(vacation(yesterday).ok, false, `вчера по месту: ${yesterday}`);
+});
+
+test('пауза: нечитаемый стоп-файл не роняет отчёт, а становится пунктом с ошибкой', () => {
+  const checks = autoReadiness({ ...base, pauseError: new Error('EACCES: permission denied') });
+  const c = pick(checks, 'авто: пауза');
+  assert.equal(c.ok, false);
+  assert.equal(c.critical, true);
+  assert.match(c.detail, /EACCES/);
+  // Остальные пункты на месте: отчёт не оборвался.
+  assert.equal(checks.length, autoReadiness(base).length);
+});
+
+test('--auto: протухший токен Mattermost — критическая претензия, без --auto прежняя', () => {
+  const cfg = { mattermost: { baseUrl: 'https://mm.example', channels: { review: 'c1' } } };
+  const dead = { cfg, token: 't', error: new Error('401') };
+  assert.equal(mattermostCheck({ ...dead, auto: true }).critical, true);
+  assert.equal(mattermostCheck({ ...dead, auto: true }).ok, false);
+  assert.equal(mattermostCheck({ ...dead }).critical, false);
+  assert.equal(mattermostCheck({ cfg, token: null, auto: true }).critical, true);
+  assert.equal(mattermostCheck({ cfg, token: 't', me: { username: 'amir' }, auto: true }).ok, true);
 });

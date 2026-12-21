@@ -7,7 +7,7 @@ import { createGrowthBook } from '../growthbook.js';
 import { createMattermost } from '../mattermost.js';
 import { loadConfig, CONFIG_PATH, expandHome } from '../config.js';
 import { readSecret, addCommand } from '../secrets.js';
-import { daemonSecretIssues } from '../watch.js';
+import { daemonSecretIssues, daemonSecretsNeeded } from '../watch.js';
 import { isPaused } from '../pause.js';
 import { cmdInit } from './init.js';
 
@@ -139,17 +139,16 @@ export async function cmdDoctor({ repo, host, projectDir, json, asObject, comman
   // поэтому дёргаем /users/me, а не ограничиваемся его наличием.
   if (cfg?.mattermost?.baseUrl) {
     const token = readSecret('mattermost', { required: false });
-    const channels = Object.keys(cfg.mattermost.channels ?? {});
-    if (!token) {
-      add('mattermost', false, 'токена нет — получи: fsh mm login <логин>');
-    } else {
+    let me = null;
+    let error = null;
+    if (token) {
       try {
-        const me = await createMattermost({ ...cfg.mattermost, token, sleepMs: 100 }).me();
-        add('mattermost', true, `${cfg.mattermost.baseUrl} · ${me?.username ?? 'ok'} · сценарии: ${channels.join(', ') || '—'}`);
+        me = await createMattermost({ ...cfg.mattermost, token, sleepMs: 100 }).me();
       } catch (err) {
-        add('mattermost', false, `${cfg.mattermost.baseUrl}: ${err.message}`);
+        error = err;
       }
     }
+    checks.push(mattermostCheck({ cfg, token, me, error, auto }));
   }
 
   // Судью проверяем только по профилям, реально назначенным ролям: про остальные молчим.
@@ -192,7 +191,7 @@ export async function cmdDoctor({ repo, host, projectDir, json, asObject, comman
       cfg,
       projectCfgs,
       env: process.env,
-      paused: isPaused(),
+      ...readPause(),
       pmsetOut: tryExec('pmset', ['-g']),
     })) checks.push(c);
   }
@@ -218,33 +217,59 @@ export async function cmdDoctor({ repo, host, projectDir, json, asObject, comman
   return ok ? 0 : 1;
 }
 
+// Проверка Mattermost отдельной функцией: живой ответ /users/me приходит аргументом,
+// поэтому её легко проверить тестом. В --auto она критична: без чата слушатель упоминаний,
+// ради которого режим и существует, не работает вовсе.
+export function mattermostCheck({ cfg = {}, token = null, me = null, error = null, auto = false } = {}) {
+  const critical = Boolean(auto);
+  const baseUrl = cfg.mattermost?.baseUrl ?? '';
+  const channels = Object.keys(cfg.mattermost?.channels ?? {});
+  if (!token) return { name: 'mattermost', ok: false, critical, detail: 'токена нет — получи: fsh mm login <логин>' };
+  if (error) return { name: 'mattermost', ok: false, critical, detail: `${baseUrl}: ${error.message}` };
+  return { name: 'mattermost', ok: true, critical, detail: `${baseUrl} · ${me?.username ?? 'ok'} · сценарии: ${channels.join(', ') || '—'}` };
+}
+
 // Готовность к автономной неделе. Чистая функция: всё, что надо спросить у системы
 // (pmset, стоп-файл, env), приходит аргументами — так это проверяемо тестом.
-export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pmsetOut = null, now = new Date() }) {
+export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pauseError = null, pmsetOut = null, now = new Date() }) {
   const checks = [];
   const add = (name, ok, detail, critical = false) => checks.push({ name, ok, critical, detail });
+  const cfgs = [cfg, ...projectCfgs];
 
+  // Секреты: что требуется из env и чего там нет. Плюс сам Mattermost: без baseUrl
+  // слушателю упоминаний не с чем работать, и режим бессмыслен.
   const issues = [];
-  for (const c of [cfg, ...projectCfgs]) {
+  const needed = [];
+  for (const c of cfgs) {
+    for (const n of daemonSecretsNeeded(c, { auto: true })) if (!needed.includes(n.name)) needed.push(n.name);
     for (const i of daemonSecretIssues(c, env, { auto: true })) {
       if (!issues.some((x) => x.envName === i.envName)) issues.push(i);
     }
   }
-  add('авто: секреты', issues.length === 0,
-    issues.length
-      ? `нет в env: ${issues.map((i) => `${i.envName} (${i.why})`).join(', ')}. На залоченном экране keychain молчит — экспортируй их перед fsh up --auto`
-      : 'Mattermost, Jira, GitLab и Telegram читаются из env',
+  const problems = [];
+  if (!cfgs.some((c) => c.mattermost?.baseUrl)) problems.push('mattermost.baseUrl не задан — слушатель упоминаний не стартует');
+  if (issues.length) problems.push(`нет в env: ${issues.map((i) => `${i.envName} (${i.why})`).join(', ')}. На залоченном экране keychain молчит — экспортируй их перед fsh up --auto`);
+  add('авто: секреты', problems.length === 0,
+    problems.length ? problems.join('; ') : `из env читаются: ${needed.map((n) => SECRET_LABELS[n] ?? n).join(', ')}`,
     true);
 
   // pmset есть только на macOS и может быть недоступен: это «не проверено», а не провал.
-  const sleepMinutes = /^\s*sleep\s+(\d+)/m.exec(pmsetOut ?? '')?.[1];
-  if (sleepMinutes === undefined) add('авто: сон', false, 'не проверено: pmset ничего не сказал про sleep (не macOS?)');
-  else if (sleepMinutes === '0') add('авто: сон', true, 'машина не засыпает (pmset sleep 0)');
-  else add('авто: сон', false, `уснёт через ${sleepMinutes} мин простоя — бот встанет. Держи сеанс: caffeinate -s`);
+  // В скобках он пишет, кто сейчас держит сон: caffeinate держит его до конца, Chrome — пока открыт.
+  const sleepLine = /^\s*sleep\s+(\d+)(?:[^\n(]*\(sleep prevented by ([^)]*)\))?/m.exec(pmsetOut ?? '');
+  const holders = (sleepLine?.[2] ?? '').split(',').map((h) => h.trim()).filter(Boolean);
+  if (!sleepLine) add('авто: сон', false, 'не проверено: pmset ничего не сказал про sleep (не macOS?)');
+  else if (sleepLine[1] === '0') add('авто: сон', true, 'машина не засыпает (pmset sleep 0)');
+  else if (holders.includes('caffeinate')) add('авто: сон', true, `сон держит caffeinate (pmset sleep ${sleepLine[1]})`);
+  else {
+    add('авто: сон', false, `уснёт через ${sleepLine[1]} мин простоя — бот встанет. ${holders.length ? `Сейчас сон держат: ${holders.join(', ')} — это ненадолго. ` : ''}Держи сеанс: caffeinate -s`);
+  }
 
-  add('авто: пауза', !paused, paused
-    ? 'поднят стоп-файл PAUSE — автономный режим не сделает ничего. Снять: fsh auto resume'
-    : 'стоп-файла нет', true);
+  if (pauseError) add('авто: пауза', false, `стоп-файл не прочитался: ${pauseError.message}. Пишущие действия будут падать на том же месте`, true);
+  else {
+    add('авто: пауза', !paused, paused
+      ? 'поднят стоп-файл PAUSE — автономный режим не сделает ничего. Снять: fsh auto resume'
+      : 'стоп-файла нет', true);
+  }
 
   const m = cfg.mentions ?? {};
   const allowed = (m.allowed ?? []).filter(Boolean);
@@ -256,14 +281,27 @@ export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, p
     ? `mentions.fallbackContact: ${m.fallbackContact}`
     : 'mentions.fallbackContact не задан — в отказе некого звать вместо себя');
 
-  const today = now.toISOString().slice(0, 10);
-  add('авто: отпуск', Boolean(m.onVacationUntil) && m.onVacationUntil >= today, m.onVacationUntil
-    ? (m.onVacationUntil >= today
-      ? `mentions.onVacationUntil: ${m.onVacationUntil}`
-      : `mentions.onVacationUntil: ${m.onVacationUntil} уже прошёл — отказы будут врать про даты`)
-    : 'mentions.onVacationUntil не задан — в отказе не будет даты возвращения');
+  // Дата сравнивается с местной, а не с UTC: в MSK последний день отпуска иначе живёт лишние три часа.
+  const today = localDay(now);
+  if (!m.onVacationUntil) add('авто: отпуск', false, 'mentions.onVacationUntil не задан — в отказе не будет даты возвращения');
+  else if (!/^\d{4}-\d{2}-\d{2}$/.test(m.onVacationUntil)) add('авто: отпуск', false, `mentions.onVacationUntil: "${m.onVacationUntil}" — нужен формат YYYY-MM-DD, иначе дата сравнивается как попало`);
+  else if (m.onVacationUntil < today) add('авто: отпуск', false, `mentions.onVacationUntil: ${m.onVacationUntil} уже прошёл — отказы будут врать про даты`);
+  else add('авто: отпуск', true, `mentions.onVacationUntil: ${m.onVacationUntil}`);
 
   return checks;
+}
+
+const SECRET_LABELS = { telegram: 'Telegram', mattermost: 'Mattermost', jira: 'Jira', gitlab: 'GitLab' };
+
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// Контракт isPaused — кидать всё, кроме ENOENT. Доктор от этого замолчать не должен.
+function readPause() {
+  try {
+    return { paused: isPaused() };
+  } catch (err) {
+    return { pauseError: err };
+  }
 }
 
 function tryExec(bin, args) {

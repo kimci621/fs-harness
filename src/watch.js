@@ -89,12 +89,13 @@ export async function pollOnce({ ctx, probe = null, file = stateFile(ctx.repo), 
 }
 
 // Демон работает и ночью, а на залоченном экране `security` ключей не отдаёт: секреты обязаны
-// читаться из env, иначе он будет молча падать до утра. Возвращает то, чего в env не хватает.
-export function daemonSecretIssues(cfg = {}, env = process.env, { auto = false } = {}) {
+// читаться из env, иначе он будет молча падать до утра.
+// daemonSecretsNeeded — что при этом конфиге нужно из env, без оглядки на то, что там уже лежит.
+export function daemonSecretsNeeded(cfg = {}, { auto = false } = {}) {
   const needed = [];
   const tg = cfg.telegram ?? {};
   // Токен в конфиге keychain не трогает — тогда и требовать его из env незачем.
-  if ((tg.chat_id || env.TELEGRAM_CHAT_ID) && !tg.bot_token) {
+  if (tg.chat_id && !tg.bot_token) {
     needed.push({ name: 'telegram', why: tg.approvals ? 'бот и уведомления' : 'уведомления watcher', vars: envNames('telegram') });
   }
   // В автономном режиме демон работает на залоченном экране: keychain там не отдаёт ничего,
@@ -105,7 +106,14 @@ export function daemonSecretIssues(cfg = {}, env = process.env, { auto = false }
     // glab свои FS_HARNESS_* не знает: ему нужен GITLAB_TOKEN.
     needed.push({ name: 'gitlab', why: 'MR и пуши через glab', vars: ['GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN'] });
   }
-  return needed
+  return needed;
+}
+
+export function daemonSecretIssues(cfg = {}, env = process.env, { auto = false } = {}) {
+  const tg = cfg.telegram ?? {};
+  // chat_id из env считается наравне с конфигом: так было до разделения функций.
+  const cfgWithEnvChat = tg.chat_id || !env.TELEGRAM_CHAT_ID ? cfg : { ...cfg, telegram: { ...tg, chat_id: env.TELEGRAM_CHAT_ID } };
+  return daemonSecretsNeeded(cfgWithEnvChat, { auto })
     .filter(({ vars }) => !vars.some((n) => env[n]))
     .map(({ name, why, vars }) => ({ name, why, envName: vars[0] }));
 }
