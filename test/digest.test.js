@@ -134,6 +134,24 @@ test('кросс-ревью прогналось у всех: строки пр�
   assert.doesNotMatch(buildDigest(state, { from: FROM, to: TO }), /Кросс-ревью/);
 });
 
+test('запушенные за сутки MR видно номером и ссылкой', () => {
+  const state = {
+    since: 0,
+    handled: handled([
+      { at: FROM + 1000, action: 'urgent-fix', fix: { mr: { iid: 42, web_url: 'https://gl/mr/42' }, crossReviewSkipped: null } },
+      { at: FROM + 2000, action: 'urgent-fix', fix: { mr: { iid: 43, web_url: 'https://gl/mr/43' }, crossReviewSkipped: null } },
+      { at: FROM + 3000, action: 'question' },
+    ]),
+  };
+  const text = buildDigest(state, { from: FROM, to: TO });
+  assert.match(text, /Запушено: !42 https:\/\/gl\/mr\/42, !43 https:\/\/gl\/mr\/43/);
+});
+
+test('за сутки ничего не пушилось: строки про запушенное нет, а не «Запушено: 0»', () => {
+  const state = { since: 0, handled: handled([{ at: FROM + 1000, action: 'question' }]) };
+  assert.doesNotMatch(buildDigest(state, { from: FROM, to: TO }), /Запушено/);
+});
+
 test('в дайджесте нет тире и эмодзи-украшений', () => {
   const state = { since: 0, handled: handled([{ at: FROM + 1000, action: 'question' }]) };
   const text = buildDigest(state, { from: FROM, to: TO, paused: true, tokenDead: true });
