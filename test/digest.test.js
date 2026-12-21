@@ -393,3 +393,32 @@ test('многострочная причина пропуска кросс-ре
   const line = text.split('\n').find((l) => l.startsWith('Кросс-ревью'));
   assert.equal(line, 'Кросс-ревью не прогнано: 1 (claude упал: stack 1 stack 2).');
 });
+
+// --- ревью задачи 15: дедуп и пустые причины ---
+
+test('дайджест: одинаковый iid в разных репозиториях не схлопывается', () => {
+  const from = 1_000_000;
+  const to = from + 10_000;
+  const at = from + 1;
+  const text = buildDigest({
+    handled: {
+      a: { at, action: 'urgent-fix', fix: { mr: { iid: 7, web_url: 'https://g.invalid/front/-/merge_requests/7' } } },
+      b: { at, action: 'urgent-fix', fix: { mr: { iid: 7, web_url: 'https://g.invalid/api/-/merge_requests/7' } } },
+    },
+  }, { from, to });
+  assert.match(text, /front\/-\/merge_requests\/7/);
+  assert.match(text, /api\/-\/merge_requests\/7/);
+});
+
+test('дайджест: причина из пробелов или объекта не даёт пустых скобок', () => {
+  const from = 1_000_000;
+  const to = from + 10_000;
+  const text = buildDigest({
+    handled: {
+      a: { at: from + 1, action: 'urgent-fix', fix: { crossReviewSkipped: '   ' } },
+      b: { at: from + 2, action: 'urgent-fix', fix: { crossReviewSkipped: {} } },
+    },
+  }, { from, to });
+  assert.match(text, /Кросс-ревью не прогнано: 2\./);
+  assert.doesNotMatch(text, /\(\)|\(; \)|object Object/);
+});

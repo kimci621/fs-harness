@@ -58,7 +58,7 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
   let noReview = 0;
   const reasons = new Set();
   // Что уехало в origin: §F требует строку «что запушено»; печатается она после счётчиков.
-  // Ключ — iid: два фикса в одну MR за сутки дают одну ссылку.
+  // Ключ — ссылка: iid уникален только внутри репозитория, а фиксы бывают в разных.
   const pushed = new Map();
   let total = 0;
   for (const entry of Object.values(state.handled ?? {})) {
@@ -70,11 +70,13 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
     total++;
     // Запись пришла с диска и могла пережить смену версии: без обоих полей ссылки нет.
     const mr = entry.fix?.mr;
-    if (mr?.iid && mr.web_url) pushed.set(mr.iid, `!${mr.iid} ${mr.web_url}`);
+    if (mr?.iid && mr.web_url) pushed.set(mr.web_url, `!${mr.iid} ${mr.web_url}`);
     if (entry.fix?.crossReviewSkipped) {
       noReview++;
-      // Причина — хвост stderr: в скобки дайджеста она идёт одной строкой.
-      reasons.add(String(entry.fix.crossReviewSkipped).replace(/\s+/g, ' ').trim());
+      // Причина — хвост stderr: в скобки дайджеста она идёт одной строкой. Пустая причина
+      // (пробелы, объект) скобок не получает: «(...; )» хуже, чем голый счётчик.
+      const reason = String(entry.fix.crossReviewSkipped).replace(/\s+/g, ' ').trim();
+      if (reason && reason !== '[object Object]') reasons.add(reason);
     }
   }
 
@@ -88,6 +90,6 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
     for (const [key, label] of EXTRA) if (counts[key]) lines.push(`${label}: ${counts[key]}`);
   }
   if (pushed.size) lines.push(`Запушено: ${[...pushed.values()].join(', ')}`);
-  if (noReview) lines.push(`Кросс-ревью не прогнано: ${noReview} (${[...reasons].join('; ')}).`);
+  if (noReview) lines.push(`Кросс-ревью не прогнано: ${noReview}${reasons.size ? ` (${[...reasons].join('; ')})` : ''}.`);
   return lines.join('\n');
 }

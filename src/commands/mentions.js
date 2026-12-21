@@ -22,12 +22,15 @@ const dayKey = (ts) => {
 };
 
 // Слушатель упоминаний владельца: один проход без --daemon, иначе цикл раз в intervalSeconds.
+// Интервал опроса, как его видит демон. Одно место на всех: dry-run печатает это же число,
+// иначе отчёт перед отъездом врал бы про null и 0.
+export const intervalSecondsOf = (mentionsCfg = {}) => Number(mentionsCfg.intervalSeconds) || 300;
+
 export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   const cfg = ctx.cfg;
   const mentionsCfg = cfg.mentions ?? {};
   const {
     env = process.env,
-    mm = ctx.mm(),
     log = console.log,
     notify = ctx.notify ?? (async () => {}),
     sleepImpl = sleep,
@@ -41,7 +44,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     runFix,
     now = () => Date.now(),
     cycles = opts.daemon ? Infinity : 1,
-    intervalMs = (Number(mentionsCfg.intervalSeconds) || 300) * 1000,
+    intervalMs = intervalSecondsOf(mentionsCfg) * 1000,
     // Предохранитель: за один цикл разбирается не больше десяти постов, сколько бы их ни пришло.
     // Каждый пост — это вызов агента, и без потолка чужой флуд крутил бы его без конца.
     limit = 10,
@@ -52,6 +55,10 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   if (!mentionsCfg.enabled && env.FS_HARNESS_AUTO !== '1') {
     throw new CliError('Слушатель выключен: mentions.enabled в конфиге false. Включи его или подними режим целиком - `fsh up --auto`.', 1, 'config_invalid');
   }
+
+  // Клиент создаём после выключателя: ctx.mm() лезет в keychain, и на машине без ключа
+  // человек получил бы «нет ключа mattermost» вместо подсказки про mentions.enabled.
+  const mm = deps.mm ?? ctx.mm();
 
   const projectDir = opts.projectDir || expandHome(cfg.projectDir || process.cwd());
   const me = await mm.me();

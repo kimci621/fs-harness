@@ -609,3 +609,14 @@ test('mentions.enabled: false, но процесс поднят из up --auto �
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('mentions.enabled: false — выключатель срабатывает раньше похода в keychain', async () => {
+  const ctx = {
+    cfg: { mentions: { enabled: false }, projectDir: '/tmp' },
+    mm: () => { throw new Error('Нет ключа mattermost'); },
+  };
+  await assert.rejects(
+    () => cmdMentions(ctx, [], {}, { stateRoot: tmp(), log: () => {}, env: {} }),
+    (err) => err.code === 'config_invalid' && /mentions\.enabled/.test(err.message),
+  );
+});

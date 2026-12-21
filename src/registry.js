@@ -543,6 +543,14 @@ export const COMMANDS = [
       branchRepos: ctx.cfg.branchSync.repos,
       restartBackoffSeconds: ctx.cfg.mentions?.restartBackoffSeconds,
       mentions: ctx.cfg.mentions,
+      // Живая проверка белого списка и сессии чата — только для --dry-run перед отъездом.
+      probeMentions: async (allowed) => {
+        const mm = ctx.mm();
+        const me = await mm.me();
+        const users = allowed.length ? await mm.usersByUsernames(allowed) : [];
+        const known = new Set(users.map((u) => u.username));
+        return { me, unknown: allowed.filter((n) => !known.has(n)) };
+      },
       notify: async (text) => {
         const t = getTelegramTarget(ctx.cfg);
         if (t) await postTelegram(t, text);

@@ -304,3 +304,56 @@ test('up --auto --dry-run: паузы перезапуска берутся из
   const { out } = dryRun({ auto: true }, { restartBackoffSeconds: [5, 10] });
   assert.match(out, /5, 10 с/);
 });
+
+// --- ревью задачи 15: dry-run не врёт и проверяет живое ---
+
+test('up --dry-run без --auto: про автономный режим не печатает ничего', () => {
+  const { out } = dryRun({});
+  assert.match(out, /Процессы: bot, watch --daemon$/m);
+  // Лестница перезапуска, белый список, лимиты и отпуск работают только в --auto.
+  assert.doesNotMatch(out, /перезапуск упавшего/);
+  assert.doesNotMatch(out, /Белый список/);
+  assert.doesNotMatch(out, /Отпуск до/);
+  assert.doesNotMatch(out, /Стоп-файл/);
+});
+
+test('up --auto --dry-run: интервал печатается тот, что возьмёт демон', () => {
+  for (const intervalSeconds of [null, 0, undefined, 'ой']) {
+    const { out } = dryRun({ auto: true }, { mentions: { allowed: [], intervalSeconds } });
+    assert.match(out, /раз в 300 с/, `intervalSeconds: ${String(intervalSeconds)}`);
+  }
+  const { out } = dryRun({ auto: true }, { mentions: { allowed: [], intervalSeconds: 60 } });
+  assert.match(out, /раз в 60 с/);
+});
+
+test('up --auto --dry-run: опечатка в белом списке видна и даёт ненулевой код', async () => {
+  const { logs, res } = dryRun({ auto: true }, {
+    probeMentions: async () => ({ me: { username: 'amir' }, unknown: ['oksana'] }),
+  });
+  assert.equal((await res).ok, false);
+  assert.match(logs.join('\n'), /нет логинов из mentions\.allowed: oksana/);
+});
+
+test('up --auto --dry-run: мёртвая сессия чата видна и даёт ненулевой код', async () => {
+  const logs = [];
+  const res = await cmdUp({ auto: true, dryRun: true }, {
+    env: { FS_HARNESS_TELEGRAM: 't' },
+    readSecretImpl: () => null,
+    spawn: () => assert.fail('dry-run не должен ничего запускать'),
+    argv: ['node', 'fsh'],
+    log: (m) => logs.push(m),
+    mentions: { allowed: ['oksana'] },
+    isPausedImpl: () => false,
+    stateRoot: '/tmp/fsh-dry',
+    probeMentions: async () => { throw new Error('Mattermost отклонил токен (401)'); },
+  });
+  assert.equal(res.ok, false);
+  assert.match(logs.join('\n'), /fsh mm login/);
+});
+
+test('up --auto --dry-run: живая проверка прошла — ok', async () => {
+  const { res } = dryRun({ auto: true }, {
+    probeMentions: async () => ({ me: { username: 'amir' }, unknown: [] }),
+  });
+  assert.deepEqual(await res, { ok: true, dryRun: true });
+});

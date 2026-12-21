@@ -9,6 +9,7 @@ import { CliError } from '../errors.js';
 import { readSecret } from '../secrets.js';
 import { syncMainBranches } from '../branch-sync.js';
 import { STATE_ROOT, isPaused } from '../pause.js';
+import { intervalSecondsOf } from './mentions.js';
 
 export const TOKEN_FILE = path.join(homedir(), '.tg_fs_harness_bot');
 export const BRANCH_SYNC_INTERVAL_MS = 60 * 60 * 1000;
@@ -30,6 +31,41 @@ const delaysFromSeconds = (seconds) => {
   return seconds.map((s) => s * 1000);
 };
 
+// --dry-run: владелец перед отъездом смотрит, что соберётся. Список процессов берётся тот же,
+// что и у настоящего запуска, иначе проверка врала бы. Без probeMentions возвращает результат
+// сразу, с ним — промис: живая проверка чата нужна только настоящему запуску, не тесту.
+function dryRunReport({ opts, commandList, mentions, delays, stateRoot, isPausedImpl, log, probeMentions }) {
+  const val = (v) => (v === undefined || v === '' ? 'не задано' : v);
+  log(`fsh up${opts.auto ? ' --auto' : ''} --dry-run: ничего не запускаю, показываю, что включится.`);
+  log(`Процессы: ${commandList.map((args) => args.join(' ')).join(', ')}`);
+  // Белый список, лимиты, отпуск и лестница перезапуска — всё это про автономный режим.
+  // Без --auto слушатель не поднимается, а упавший ребёнок гасит остальных: печатать это было бы враньём.
+  if (!opts.auto) return { ok: true, dryRun: true };
+
+  const allowed = mentions.allowed ?? [];
+  log(allowed.length
+    ? `Белый список (mentions.allowed, ${allowed.length}): ${allowed.join(', ')}`
+    : 'Белый список (mentions.allowed) пуст: правок кода и деплоя не попросит никто, бот только отвечает.');
+  log(`Лимиты: срочных фиксов в сутки ${val(mentions.maxFixesPerDay)}, опрос чата раз в ${intervalSecondsOf(mentions)} с, перезапуск упавшего через ${delays.map((ms) => ms / 1000).join(', ')} с`);
+  log(`Отпуск до ${val(mentions.onVacationUntil)}, на подхвате ${val(mentions.fallbackContact)}`);
+  log(`Стоп-файл ${path.join(stateRoot, 'PAUSE')}: ${isPausedImpl(stateRoot) ? 'поднят, пишущие действия не стартуют' : 'не поднят, пишущие действия разрешены'}`);
+  if (!probeMentions) return { ok: true, dryRun: true };
+
+  // Две вещи, на которых режим умирает молча: опечатка в белом списке и мёртвая сессия чата.
+  // Печатать их недостаточно — тут мы их и проверяем, разово и перед отъездом.
+  return probeMentions(allowed).then(({ me, unknown }) => {
+    if (unknown.length) {
+      log(`❌ В Mattermost нет логинов из mentions.allowed: ${unknown.join(', ')}. Слушатель упадёт на старте.`);
+      return { ok: false, dryRun: true };
+    }
+    log(`Сессия Mattermost: ${me.username}, белый список резолвится весь.`);
+    return { ok: true, dryRun: true };
+  }, (err) => {
+    log(`❌ Mattermost не отвечает на этом токене: ${err.message}. Нужен \`fsh mm login\`.`);
+    return { ok: false, dryRun: true };
+  });
+}
+
 export function cmdUp(opts = {}, deps = {}) {
   const {
     env = process.env,
@@ -49,6 +85,7 @@ export function cmdUp(opts = {}, deps = {}) {
     mentions = {},
     stateRoot = STATE_ROOT,
     isPausedImpl = isPaused,
+    probeMentions,
   } = deps;
 
   const delays = delaysFromSeconds(restartBackoffSeconds);
@@ -82,19 +119,7 @@ export function cmdUp(opts = {}, deps = {}) {
 
   // --dry-run: владелец перед отъездом смотрит, что соберётся. Список процессов берётся тот же,
   // что и у настоящего запуска, иначе проверка врала бы.
-  if (opts.dryRun) {
-    const val = (v) => (v === undefined || v === '' ? 'не задано' : v);
-    const allowed = mentions.allowed ?? [];
-    log(`fsh up${opts.auto ? ' --auto' : ''} --dry-run: ничего не запускаю, показываю, что включится.`);
-    log(`Процессы: ${commandList.map((args) => args.join(' ')).join(', ')}`);
-    log(allowed.length
-      ? `Белый список (mentions.allowed, ${allowed.length}): ${allowed.join(', ')}`
-      : 'Белый список (mentions.allowed) пуст: правок кода и деплоя не попросит никто, бот только отвечает.');
-    log(`Лимиты: срочных фиксов в сутки ${val(mentions.maxFixesPerDay)}, опрос чата раз в ${val(mentions.intervalSeconds)} с, перезапуск упавшего через ${delays.map((ms) => ms / 1000).join(', ')} с`);
-    log(`Отпуск до ${val(mentions.onVacationUntil)}, на подхвате ${val(mentions.fallbackContact)}`);
-    log(`Стоп-файл ${path.join(stateRoot, 'PAUSE')}: ${isPausedImpl(stateRoot) ? 'поднят, пишущие действия не стартуют' : 'не поднят, пишущие действия разрешены'}`);
-    return { ok: true, dryRun: true };
-  }
+  if (opts.dryRun) return dryRunReport({ opts, commandList, mentions, delays, stateRoot, isPausedImpl, log, probeMentions });
 
   const [node, script] = argv;
   const start = (args) => spawn(node, [script, ...args], { env: childEnv, stdio: 'inherit' });
