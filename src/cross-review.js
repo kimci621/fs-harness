@@ -64,8 +64,6 @@ export function skipReason(err) {
   if (!err || typeof err !== 'object') return String(err ?? '').trim() || 'неизвестная ошибка запуска';
   // Обрыв проверяем до killed: abort тоже ставит killed, и иначе остановка демона звалась бы таймаутом.
   if (err.name === 'AbortError' || err.code === 'ABORT_ERR') return 'остановка демона';
-  // Обрыв смотрим до killed: abort тоже ставит killed, иначе остановка демона звалась бы таймаутом.
-  if (err.name === 'AbortError' || err.code === 'ABORT_ERR') return 'остановка демона';
   if (err.killed || err.signal === 'SIGTERM') return 'таймаут';
   if (err.code === 'ENOENT') return 'нет claude в PATH';
   // message у execFile — это «Command failed: claude -p /my-review», причина лежит в stderr.
