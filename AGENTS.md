@@ -41,7 +41,14 @@ src/secrets.js          ключи: env → keychain (security) → файл (~/
 src/notify.js           уведомления в Telegram: runMessage + postTelegram (Bot API), fetch инжектируется
 src/watch.js            watcher: снимок моих MR (треды ко мне, файлы конфликта, отставание), diffSnapshots → три события; состояние в ~/.local/state/fs-harness/watch; проверка секретов демона
 src/queue.js            очередь заданий для fsh worker (watcher в неё больше не пишет): ключ идемпотентности (source:kind:mr:sha), TTL, чтение и уборка; ~/.local/state/fs-harness/queue
-src/commands/up.js      fsh up: bot, watch --daemon, qa-bot дочерними процессами + часовой таймер синхронизации главных веток
+src/commands/up.js      fsh up: bot, watch --daemon, qa-bot дочерними процессами + часовой таймер синхронизации главных веток; --auto добавляет mentions --daemon и --auto-resolve и перезапускает упавшего ребёнка вместо остановки всех
+src/mentions.js         слушатель упоминаний: сбор постов (mention_count + личка + свои треды), состояние в ~/.local/state/fs-harness/mentions.json (атомарная запись), классификатор поста в жёсткую схему (sanitizeIntent), ветки ответа (question/deploy/urgent-fix/fyi)
+src/commands/mentions.js fsh mentions: цикл, белый список логинов в id, водораздел since, суточный лимит фиксов, пауза на мёртвом токене MM, алерты и дневной дайджест в Telegram
+src/digest.js           сборка текста дневного дайджеста из mentions.json: чистая функция, ни файлов, ни сети
+src/cross-review.js     мягкий шаг my-review перед пушем: порог по своим коммитам рана (ownDiffStat), claude -p /my-review, причина пропуска вместо падения
+src/pause.js            стоп-файл ~/.local/state/fs-harness/PAUSE: isPaused/pause/resume (fsh auto pause|resume); ошибка кроме ENOENT пробрасывается
+src/actions/urgent-fix.js срочная правка по посту из Mattermost: ветка своего MR или fix/<KEY>-<слаг>, кросс-ревью, checks, судья acceptance, push, MR и ответ в тред; makeRunFix - мост от слушателя
+src/prompts/voice.md    манера речи владельца: подставляется переменной voice в любой промпт, который её объявил (prompts.js: voiceText)
 src/branch-sync.js      fast-forward главных веток (dev/master/main) репозиториев из branchSync.repos: merge --ff-only в выписанном worktree, fetch <ветка>:<ветка> в невыписанную
 src/commands/watch.js   fsh watch: один опрос и сообщение на MR с кнопкой fix, --daemon (цикл по всем проектам, только уведомления), install (печать launchd/systemd-юнита)
 src/agents.js           профили агента: имя → bin/args/env/keyFile, ключ читается при запуске
@@ -163,6 +170,11 @@ resolve target → precheck → (skip?) → context → isolate → plan? → pr
 → встроенный. Рендер — `mustache` с выключенным HTML-экранированием; объявленная в `vars`, но не
 переданная переменная — `CliError('prompt_var_missing')`, а не тихая пустота.
 
+Переменная `voice` - особая: объявил её в `vars`, и `renderTemplate` сам подставит
+`src/prompts/voice.md` (манера речи владельца), передавать её из кода не нужно. Переданную явно не
+трогает: оверрайд работает. Файла нет или он пуст - `prompt_missing`: текст человеку от чужого
+голоса хуже, чем падение.
+
 `.llm-commit-pattern` в корне репозитория по-прежнему работает: он подменяет переменную `pattern`
 в `commit.md`, то есть паттерн сообщения, а не всю инструкцию.
 
@@ -260,6 +272,11 @@ Watcher (`fsh watch --daemon`) шлёт сообщение на MR с кнопк
 ## fsh up и главные ветки (up.js + branch-sync.js)
 
 `fsh up` держит дочерние процессы `bot`, `watch --daemon`, `qa-bot`: упал один — гасит остальных.
+С `--auto` это правило снимается (решение владельца 2026-12-21): детей четверо (`watch` идёт с
+`--auto-resolve`, добавляется `mentions --daemon`), упавший поднимается заново с нарастающей
+паузой из `mentions.restartBackoffSeconds`, на пятой подряд уходит алерт в Telegram. Иначе любой
+сбой чата останавливал бы и разбор MR на всю неделю. Подробности режима - `docs/SPEC.md`,
+раздел «Автономный режим».
 Синхронизация главных веток — не дочерний процесс, а таймер внутри `up` (сразу и раз в час): иначе
 её пришлось бы исключать из правила «упал один — гасим всех», заводить отдельную команду и свой
 разбор сигналов. Ошибки ловятся на двух уровнях: по репозиторию в `syncMainBranches` и вокруг
