@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { STATE_ROOT } from './pause.js';
+import { ISSUE_KEY } from './jira.js';
+import { renderTemplate } from './prompts.js';
 
 const stateFile = (root) => path.join(root, 'mentions.json');
 
@@ -73,4 +75,41 @@ export async function collectMentions(mm, { me, since = 0, handled = {}, limit =
     .filter((p) => re.test(p.message ?? '') || dms.has(p.channel_id) || (p.root_id && myRoots.has(p.root_id)))
     .sort((a, b) => a.create_at - b.create_at);
   return found.slice(-limit);
+}
+
+const KINDS = ['question', 'deploy', 'urgent-fix', 'fyi'];
+const URGENCIES = ['low', 'high'];
+// Ветка идёт в git и glab аргументом: лидирующий дефис там становится флагом,
+// а «..» — диапазоном ревизий, поэтому и то и другое отбрасывается вместе с посторонними символами.
+const BRANCH_RE = /^[\w./-]{1,100}$/;
+const okBranch = (b) => BRANCH_RE.test(b) && !b.startsWith('-') && !b.includes('..');
+
+// Единственное место, где значения из чата становятся доверенными: всё, что не прошло
+// проверку, схлопывается в безопасный дефолт, поля сверх схемы не проходят вовсе.
+export function sanitizeIntent(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const key = typeof r.taskKey === 'string' ? r.taskKey.trim().toUpperCase() : '';
+  const branch = typeof r.branch === 'string' ? r.branch : '';
+  return {
+    kind: KINDS.includes(r.kind) ? r.kind : 'fyi',
+    taskKey: ISSUE_KEY.test(key) ? key : null,
+    branch: okBranch(branch) ? branch : null,
+    slot: Number.isInteger(r.slot) && r.slot >= 1 && r.slot <= 10 ? r.slot : 1,
+    backend: r.backend === true,
+    urgency: URGENCIES.includes(r.urgency) ? r.urgency : 'low',
+  };
+}
+
+// Классификатор: дешёвый read-only агент читает пост и возвращает запись схемы.
+// Любая осечка (упал, ответил текстом, вернул мусор) — это fyi: предохранитель схемы,
+// после которого ни одна ветка действий не запускается.
+export async function classifyMention(text, { runAgent, cwd } = {}) {
+  try {
+    const { text: prompt } = renderTemplate('classify-mention', { text: String(text ?? '') });
+    const { response } = await runAgent({ prompt, cwd });
+    const body = String(response ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+    return sanitizeIntent(JSON.parse(body));
+  } catch {
+    return sanitizeIntent({});
+  }
 }

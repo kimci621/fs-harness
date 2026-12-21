@@ -234,7 +234,7 @@ git commit -m "feat(mentions): сбор упоминаний и состояни
 ### Task 5: Классификатор поста
 
 **Files:**
-- Create: `src/prompts/flows/classify-mention.md`
+- Create: `src/prompts/classify-mention.md`
 - Modify: `src/mentions.js`
 - Test: `test/mentions-classify.test.js` (новый)
 
@@ -271,7 +271,7 @@ Run: `node --test test/mentions-classify.test.js`
 - [ ] **Step 6: Коммит**
 
 ```bash
-git add src/mentions.js src/prompts/flows/classify-mention.md test/mentions-classify.test.js
+git add src/mentions.js src/prompts/classify-mention.md test/mentions-classify.test.js
 git commit -m "feat(mentions): классификатор поста с жёсткой схемой"
 ```
 
@@ -465,7 +465,7 @@ git commit -m "feat(urgent-fix): срочный фикс по упоминани
 
 **Files:**
 - Create: `src/prompts/voice.md`
-- Modify: `src/prompts.js` (подстановка), `src/prompts/flows/classify-mention.md` и промпты ответов - вставка `{{voice}}`
+- Modify: `src/prompts.js` (подстановка), `src/prompts/classify-mention.md` и промпты ответов - вставка `{{voice}}`
 - Test: `test/voice.test.js` (новый)
 
 **Interfaces:**
@@ -495,7 +495,7 @@ Run: `node --test test/voice.test.js test/prompts.test.js`
 - [ ] **Step 6: Коммит**
 
 ```bash
-git add src/prompts/voice.md src/prompts.js src/prompts/flows/classify-mention.md test/voice.test.js
+git add src/prompts/voice.md src/prompts.js src/prompts/classify-mention.md test/voice.test.js
 git commit -m "feat(prompts): манера речи владельца отдельным файлом"
 ```
 
