@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createMattermost } from '../src/mattermost.js';
@@ -11,22 +11,29 @@ const ME = { id: 'u-me', username: 'amir' };
 const res = (body) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => body });
 
 // Инстанс Mattermost целиком на моках: отвечает по пути, попутно копит вызовы.
-function mockMM(channels) {
+// dms — что отдаёт /users/me/channels; у личных каналов type D.
+function mockMM(channels, dms = []) {
   const calls = [];
   const fetchImpl = async (url, opts = {}) => {
     const p = url.replace('https://mm.example/api/v4', '');
-    calls.push(`${opts.method ?? 'GET'} ${p}`);
     if (p === '/users/me/teams') return res([{ id: 't1' }]);
     if (p === '/users/me/teams/t1/channels/members') {
+      calls.push('GET members');
       return res(Object.entries(channels).map(([id, c]) => ({ channel_id: id, mention_count: c.mentions ?? 0 })));
     }
-    if (p === '/users/me/channels') return res([]);
+    if (p === '/users/me/channels') {
+      return res([...dms.map((id) => ({ id, type: 'D' })), { id: 'c-open', type: 'O' }]);
+    }
     const since = p.match(/^\/channels\/([^/]+)\/posts\?since=\d+$/);
     if (since) {
+      calls.push(`posts ${since[1]}`);
       const posts = channels[since[1]].posts;
       return res({ order: posts.map((x) => x.id), posts: Object.fromEntries(posts.map((x) => [x.id, x])) });
     }
-    if (p === '/channels/members/me/view') return res({ status: 'OK' });
+    if (p === '/channels/members/me/view') {
+      calls.push(`view ${JSON.parse(opts.body).channel_id}`);
+      return res({ status: 'OK' });
+    }
     throw new Error(`мок не знает путь ${p}`);
   };
   return { mm: createMattermost({ baseUrl: 'https://mm.example', token: 't', fetchImpl }), calls };
@@ -59,10 +66,17 @@ test('берёт посты с @логином и ответы в моих тр�
   const found = await collectMentions(mm, { me: ME, since: 500 });
 
   assert.deepEqual(found.map((p) => p.id), ['p-mention', 'p-reply']);
-  assert.ok(calls.includes('GET /channels/c1/posts?since=500'));
-  assert.ok(!calls.some((c) => c.includes('/channels/c2/posts')));
+  assert.ok(calls.includes('posts c1'));
+  assert.ok(!calls.includes('posts c2'));
   // счётчик канала сбрасываем, иначе он всплывает в каждом цикле
-  assert.ok(calls.includes('POST /channels/members/me/view'));
+  assert.ok(calls.includes('view c1'));
+});
+
+test('ответ в треде, чей корень вне окна, не берётся', async () => {
+  const { mm } = mockMM({
+    c1: { mentions: 1, posts: [post('p-reply', { root_id: 'p-mine-old', create_at: 1200 })] },
+  });
+  assert.deepEqual(await collectMentions(mm, { me: ME, since: 500 }), []);
 });
 
 test('свои посты пропускает', async () => {
@@ -96,22 +110,26 @@ test('пост из handled второй раз не возвращается', 
   assert.deepEqual(again, []);
 });
 
-test('личные каналы опрашиваются даже с нулевым счётчиком упоминаний', async () => {
-  const fetchImpl = async (url, opts = {}) => {
-    const p = url.replace('https://mm.example/api/v4', '');
-    if (p === '/users/me/teams') return res([{ id: 't1' }]);
-    if (p === '/users/me/teams/t1/channels/members') return res([{ channel_id: 'dm1', mention_count: 0 }]);
-    if (p === '/users/me/channels') return res([{ id: 'dm1', type: 'D' }, { id: 'c9', type: 'O' }]);
-    if (p === '/channels/dm1/posts?since=500') {
-      const one = post('p-dm', { channel_id: 'dm1', message: '@amir привет', create_at: 1100 });
-      return res({ order: ['p-dm'], posts: { 'p-dm': one } });
-    }
-    if (p === '/channels/members/me/view') return res({ status: 'OK' });
-    throw new Error(`мок не знает путь ${p} (${opts.method ?? 'GET'})`);
-  };
-  const mm = createMattermost({ baseUrl: 'https://mm.example', token: 't', fetchImpl });
+test('в личке обращением считается любой чужой пост, счётчик канала не гасится', async () => {
+  const { mm, calls } = mockMM(
+    {
+      dm1: {
+        mentions: 0,
+        posts: [
+          post('p-dm', { channel_id: 'dm1', message: 'привет, глянешь?', create_at: 1100 }),
+          post('p-dm-mine', { channel_id: 'dm1', user_id: ME.id, message: 'ага', create_at: 1200 }),
+        ],
+      },
+    },
+    ['dm1'],
+  );
+
   const found = await collectMentions(mm, { me: ME, since: 500 });
+
   assert.deepEqual(found.map((p) => p.id), ['p-dm']);
+  assert.ok(calls.includes('posts dm1'));
+  // личка попала в опрос не из-за mention_count — непрочитанное в ней гасить нельзя
+  assert.ok(!calls.some((c) => c.startsWith('view')));
 });
 
 test('limit режет самые старые, порядок по create_at', async () => {
@@ -129,6 +147,18 @@ test('limit режет самые старые, порядок по create_at', 
   assert.deepEqual(found.map((p) => p.id), ['p2', 'p3']);
 });
 
+test('неожиданная форма ответа Mattermost роняет сбор, а не даёт пустое окно', async () => {
+  const fetchImpl = async (url) => {
+    const p = url.replace('https://mm.example/api/v4', '');
+    if (p === '/users/me/teams') return res([{ id: 't1' }]);
+    if (p === '/users/me/teams/t1/channels/members') return res([{ channel_id: 'c1', mention_count: 1 }]);
+    if (p === '/users/me/channels') return res([]);
+    return res({ order: [] }); // posts нет
+  };
+  const mm = createMattermost({ baseUrl: 'https://mm.example', token: 't', fetchImpl });
+  await assert.rejects(() => collectMentions(mm, { me: ME, since: 500 }), TypeError);
+});
+
 test('состояние переживает запись и чтение, битый mentions.json равен пустому', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'fs-harness-mentions-test-'));
   try {
@@ -137,6 +167,18 @@ test('состояние переживает запись и чтение, би
     assert.deepEqual(loadState(root), { since: 777, handled: { p1: 'question' } });
     writeFileSync(path.join(root, 'mentions.json'), '{битый');
     assert.deepEqual(loadState(root), { since: 0, handled: {} });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('saveState пишет через временный файл и не оставляет его после себя', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'fs-harness-mentions-test-'));
+  try {
+    saveState(root, { since: 1, handled: {} });
+    saveState(root, { since: 2, handled: {} });
+    assert.deepEqual(readdirSync(root), ['mentions.json']);
+    assert.equal(loadState(root).since, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
