@@ -72,7 +72,7 @@ test('merge целевой ветки в счёт не идёт', (t) => {
   assert.equal(stat.newFiles, 1);
 });
 
-test('нет opencode — ok:false со skipped, исключение наружу не летит', async () => {
+test('нет claude в PATH — ok:false со skipped, исключение наружу не летит', async () => {
   const execImpl = async () => {
     const err = new Error('spawn claude ENOENT');
     err.code = 'ENOENT';
@@ -95,7 +95,35 @@ test('таймаут — ok:false со skipped', async () => {
   assert.match(res.skipped, /таймаут/i);
 });
 
-test('успешный прогон возвращает ok и зовёт claude -p "/my-review" в каталоге', async () => {
+test('неверный base — git падает громко, а не отдаёт тихий ноль', (t) => {
+  const { dir, git } = setup(t);
+  assert.throws(() => ownDiffStat(git, { base: 'нет-такого-sha', head: 'work', cwd: dir }));
+});
+
+test('execImpl кинул не-Error — всё равно ok:false со skipped', async () => {
+  const str = await runCrossReview({ cwd: '/tmp', execImpl: async () => { throw 'что-то пошло не так'; } });
+  assert.deepEqual(str, { ok: false, skipped: 'что-то пошло не так' });
+  // Пустой throw читал бы .killed у undefined и ронял бы весь шаг.
+  const empty = await runCrossReview({ cwd: '/tmp', execImpl: async () => { throw undefined; } });
+  assert.equal(empty.ok, false);
+  assert.match(empty.skipped, /\S/);
+});
+
+test('причина берётся из stderr с кодом выхода, а не из "Command failed"', async () => {
+  const execImpl = async () => {
+    const err = new Error('Command failed: claude -p /my-review\n');
+    err.code = 2;
+    err.stderr = 'Error: skill my-review requires opencode\n';
+    throw err;
+  };
+  const res = await runCrossReview({ cwd: '/tmp', execImpl });
+  assert.equal(res.ok, false);
+  assert.match(res.skipped, /requires opencode/);
+  assert.match(res.skipped, /код выхода 2/);
+  assert.doesNotMatch(res.skipped, /Command failed/);
+});
+
+test('успешный прогон возвращает ok, закрывает stdin и зовёт claude -p "/my-review" в каталоге', async () => {
   let call = null;
   const execImpl = async (file, args, opts) => {
     call = { file, args, opts };
@@ -109,5 +137,6 @@ test('успешный прогон возвращает ok и зовёт claude
   assert.ok(call.args.includes('/my-review'));
   assert.equal(call.opts.cwd, '/tmp/work');
   assert.equal(call.opts.timeout, 1234);
+  assert.equal(call.opts.stdio[0], 'ignore');
   assert.equal(res.output, 'ревью прошло');
 });

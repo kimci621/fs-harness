@@ -17,25 +17,35 @@ export function isSignificant({ changedLines = 0, newFiles = 0, minChangedLines 
 // merge целевой ветки приносит чужое вторым родителем и в счёт не идёт.
 const OWN_COMMITS = ['--first-parent', '--no-merges', '--format='];
 
+// Падение git наружу громкое: тихий ноль здесь молча пропустил бы кросс-ревью.
 export function ownDiffStat(git, { base, head = 'HEAD', cwd } = {}) {
   const range = `${base}..${head}`;
-  const numstat = git(['log', ...OWN_COMMITS, '--numstat', range], cwd, { allowFail: true });
+  const numstat = git(['log', ...OWN_COMMITS, '--numstat', range], cwd);
   let changedLines = 0;
+  // ponytail: счёт по коммитам, а не по итоговому диффу — строка, правленная дважды, считается дважды.
+  // Точнее был бы diff base..head, но тогда merge целевой ветки не выкинуть через --first-parent.
   for (const line of numstat.split('\n')) {
     const [added, deleted] = line.split('\t');
     // Бинарные файлы git печатает как «-\t-\tпуть»: в строках их не посчитать.
     if (added === '-' || !line.trim()) continue;
     changedLines += Number(added || 0) + Number(deleted || 0);
   }
-  const names = git(['log', ...OWN_COMMITS, '--name-only', '--diff-filter=A', range], cwd, { allowFail: true });
+  const names = git(['log', ...OWN_COMMITS, '--name-only', '--diff-filter=A', range], cwd);
+  // ponytail: файл, добавленный и удалённый внутри рана, остаётся в счёте новых.
+  // Апгрейд — сверять с `git diff --name-status base..head`, если порог начнёт врать на практике.
   const added = new Set(names.split('\n').map((l) => l.trim()).filter(Boolean));
   return { changedLines, newFiles: added.size };
 }
 
-function skipReason(err) {
+// execImpl инжектируется: сюда может прилететь что угодно, включая не-Error.
+export function skipReason(err) {
+  if (!err || typeof err !== 'object') return String(err ?? '').trim() || 'неизвестная ошибка запуска';
   if (err.killed || err.signal === 'SIGTERM') return 'таймаут';
   if (err.code === 'ENOENT') return 'нет claude в PATH';
-  return String(err.message || err).trim().slice(0, 300);
+  // message у execFile — это «Command failed: claude -p /my-review», причина лежит в stderr.
+  const detail = String(err.stderr ?? '').trim() || String(err.message ?? '').trim();
+  const exit = typeof err.code === 'number' ? ` (код выхода ${err.code})` : '';
+  return `${detail.slice(-300) || 'ошибка запуска'}${exit}`;
 }
 
 export async function runCrossReview({ cwd, timeoutMs = CROSS_REVIEW_TIMEOUT_MS, execImpl = execFileAsync } = {}) {
@@ -44,6 +54,11 @@ export async function runCrossReview({ cwd, timeoutMs = CROSS_REVIEW_TIMEOUT_MS,
       cwd,
       timeout: timeoutMs,
       maxBuffer: 20 * 1024 * 1024,
+      // stdin закрыт: с открытым pipe `claude -p` ждёт ввода и висит до таймаута.
+      // ponytail: SIGTERM по таймауту убивает только claude, запущенные им ревьюеры остаются
+      // сиротами. Лечится группой процессов (detached + kill(-pid)), но своим killSignal
+      // execFile этого не умеет — апгрейд через spawn, когда сироты начнут мешать.
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { ok: true, output: String(stdout ?? '').trim() };
   } catch (err) {
