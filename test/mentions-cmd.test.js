@@ -493,3 +493,70 @@ test('упавший ответ и упавший Telegram не роняют с�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('водораздел живёт один цикл: после resume since догоняет разобранную просьбу', async () => {
+  const root = tmp();
+  try {
+    const { mm } = mockMM([post({ message: '@amir выкати FD-1 на dev2' })], [{ username: 'oksana', id: 'u-other' }]);
+    let deploys = 0;
+    pause(root);
+    await cmdMentions(ctxWith(mm, { mentions: { allowed: ['oksana'] } }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      cycles: 3,
+      // пауза снимается между циклами, процесс при этом не перезапускается
+      sleepImpl: async () => { resume(root); },
+      classify: async () => ({ kind: 'deploy', taskKey: null, branch: 'feature/FD-1', slot: 2, backend: false, urgency: 'low' }),
+      deploy: async () => { deploys++; return { mr: 7, deploy: { web_url: 'https://dev2' } }; },
+      now: () => 5000,
+    });
+
+    assert.equal(deploys, 1);
+    assert.equal(loadState(root).since, 1000);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('токен протух на гашении счётчика: пауза и алерт, а не смерть слушателя', async () => {
+  const root = tmp();
+  try {
+    const { mm } = mockMM([post()]);
+    const err401 = await tokenError();
+    mm.viewChannel = async () => { throw err401; };
+    const alerts = [];
+    const slept = [];
+    const res = await cmdMentions(ctxWith(mm, { notify: async (t) => { alerts.push(t); } }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      sleepImpl: async (ms) => { slept.push(ms); },
+      classify: async () => ({ kind: 'fyi', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'low' }),
+      now: () => 5000,
+    });
+
+    assert.equal(res.ok, true);
+    assert.match(alerts[0], /fsh mm login/);
+    assert.deepEqual(slept, [15 * 60 * 1000]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('упавший Telegram на протухшем токене не роняет цикл', async () => {
+  const root = tmp();
+  try {
+    const { mm } = mockMM([post()]);
+    const err401 = await tokenError();
+    mm.teams = async () => { throw err401; };
+    const res = await cmdMentions(ctxWith(mm, { notify: async () => { throw new Error('Telegram недоступен'); } }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      sleepImpl: async () => {},
+      now: () => 5000,
+    });
+
+    assert.deepEqual([res.ok, res.handled], [true, 0]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

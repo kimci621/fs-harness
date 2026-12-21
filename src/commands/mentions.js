@@ -62,6 +62,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   const save = () => saveState(stateRoot, state);
   // Водораздел: since двигается только до последнего подряд разобранного поста. Пропустили один
   // (пауза) — всё, что пришло позже него, в since не попадает и вернётся следующим циклом.
+  // Живёт ровно один цикл: иначе после resume окно так и росло бы от застрявшего since.
   let barrier = false;
   const mark = (post, action) => {
     const prev = state.handled[post.id];
@@ -98,17 +99,27 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
 
   // Ответ и алерт по поводу сбоя — последнее усилие: если лёг и чат, и Telegram, слушатель
   // всё равно обязан дожить до пометки поста, а не упасть на уведомлении об ошибке.
+  const safeNotify = async (text) => {
+    try {
+      await notify(text);
+    } catch (err) {
+      log(`Telegram: алерт не ушёл — ${err.message}`);
+    }
+  };
   const tellAbout = async (post, text, alert) => {
     try {
       await reply(post, text);
     } catch (err) {
       log(`Пост ${post.id}: ответ не ушёл — ${err.message}`);
     }
-    try {
-      await notify(alert);
-    } catch (err) {
-      log(`Telegram: алерт не ушёл — ${err.message}`);
-    }
+    await safeNotify(alert);
+  };
+
+  // Токен сессии мёртв: ждём и пробуем снова — обновить его без человека нельзя.
+  const tokenPause = async (err) => {
+    log(`Mattermost: ${err.message}`);
+    await safeNotify(`fsh mentions: чат отвалился — нужен \`fsh mm login\`. ${err.message}`);
+    await sleepImpl(TOKEN_PAUSE_MS);
   };
 
   // ponytail: отметка «про паузу этому посту уже сказал» живёт в памяти процесса — mentions.json
@@ -129,6 +140,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   try {
     while (!stopped && cycle < cycles) {
       cycle++;
+      barrier = false;
       // Ответ самим стоп-файлом не нужен: пишущие ветки проверяют его сами (handleMention).
       // Зовём его здесь ради ошибки stat — сбой выключателя должен ронять цикл, а не проходить
       // незамеченным внутри разбора одного поста.
@@ -148,9 +160,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
         for (const p of found.posts.slice(limit)) unfinished.add(p.channel_id);
       } catch (err) {
         if (!tokenDied(err)) throw err;
-        log(`Mattermost: ${err.message}`);
-        await notify(`fsh mentions: чат отвалился — нужен \`fsh mm login\`. ${err.message}`);
-        await sleepImpl(TOKEN_PAUSE_MS);
+        await tokenPause(err);
         continue;
       }
 
@@ -199,8 +209,15 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       }
 
       // Счётчик упоминаний гасим сами и только там, где разобрали всё окно канала.
-      for (const id of counted) {
-        if (!unfinished.has(id)) await mm.viewChannel(id);
+      // Под той же защитой, что и опрос: протухший токен — это пауза, а не смерть демона.
+      try {
+        for (const id of counted) {
+          if (!unfinished.has(id)) await mm.viewChannel(id);
+        }
+      } catch (err) {
+        if (!tokenDied(err)) throw err;
+        await tokenPause(err);
+        continue;
       }
 
       if (!stopped && cycle < cycles) await sleepImpl(intervalMs);
