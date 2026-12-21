@@ -173,7 +173,10 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         return say(cfg, `${text}\n\n🙋 Сам больше не возьмусь: снова возьму только на новой реплике или новом конфликте.\n${how}`, buttons);
       };
       try {
-        const res = await resolveAll(makeCtx(cfg), { only: [e.iid], yes: true, asObject: true, signal: ac.signal });
+        // crossReview только по флагу --auto-resolve: его ставит fsh up --auto, когда владельца
+        // нет. watch.autoResolve в конфиге мог включить человек за машиной — ему двадцать минут
+        // my-review на каждый разбор не нужны.
+        const res = await resolveAll(makeCtx(cfg), { only: [e.iid], yes: true, asObject: true, signal: ac.signal, crossReview: forceResolve });
         const text = formatResolveAllTelegram(res, e.iid);
         if (!text.startsWith('❌')) return await say(cfg, text);
         const n = queued.get(key);

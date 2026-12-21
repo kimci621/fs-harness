@@ -3,7 +3,7 @@ import path from 'node:path';
 import { expandHome } from '../config.js';
 import { ACCEPTANCE_PATHSPECS } from '../judge/payload.js';
 import { checksFact, runChecks } from '../checks.js';
-import { isSignificant, ownDiffStat, runCrossReview } from '../cross-review.js';
+import { crossReviewStep, runCrossReview } from '../cross-review.js';
 import { branchFor, isProtected } from '../commands/task.js';
 import { permalink } from '../commands/mm.js';
 import { isPaused } from '../pause.js';
@@ -37,25 +37,6 @@ export function slugFor(text, words = 3) {
     .slice(0, 40);
 }
 
-// Пути, которые изменил кросс-ревью, из `git status --porcelain -z`. Именно пути, а не
-// `git add -A`: правило проекта запрещает заметать в коммит всё подряд. В записи о
-// переименовании (R/C) путей два — новый, потом старый, и в коммит нужны оба.
-export function changedPaths(git, dir) {
-  // -uall обязателен: без него git схлопывает неотслеживаемый каталог в одну запись «.claude/»,
-  // и дальше это уходит в add и в hash-object как путь, которого нет.
-  const items = git(['status', '--porcelain', '-uall', '-z'], dir).split('\0').filter(Boolean);
-  const paths = [];
-  for (let i = 0; i < items.length; i++) {
-    // Статус — два знака и пробел, но у первой записи ведущий пробел съедает trim вывода git,
-    // поэтому границу ищем регуляркой, а не фиксированным срезом.
-    const m = /^(.{1,2}) (.+)$/s.exec(items[i]);
-    if (!m) continue;
-    paths.push(m[2]);
-    if (/[RC]/.test(m[1])) paths.push(items[++i]);
-  }
-  return paths;
-}
-
 // Ссылка на задачу. Пустой jira.baseUrl — это «ссылки нет»: без проверки в тред уехало бы
 // «/browse/FD-7». Своя строка, а не issueUrl из commands/jira.js: у того ровно этот дефект.
 export const issueUrlOf = (baseUrl, key) => {
@@ -74,65 +55,8 @@ export function quoteFromChat(text) {
   return ['```text', clean, '```'].join('\n');
 }
 
-// Отпечаток грязного worktree: путь → хэш содержимого (удалённый файл — null). По разнице
-// двух отпечатков видно, что правил скилл кросс-ревью, а что было мусором агента и им и осталось.
-export function dirtyFingerprint(git, dir) {
-  // ponytail: все пути одной командой — на грязном worktree в тысячи файлов упрёмся в ARG_MAX.
-  // Апгрейд — батчами по сотне, если такое встретится.
-  const paths = changedPaths(git, dir);
-  const present = paths.filter((p) => existsSync(path.join(dir, p)));
-  const hashes = present.length ? git(['hash-object', '--', ...present], dir).split('\n') : [];
-  const map = new Map(paths.map((p) => [p, null]));
-  present.forEach((p, i) => map.set(p, hashes[i]));
-  return map;
-}
-
-// Кросс-ревью (skill my-review) — мягкий шаг перед фактами: его правки обязаны пройти
-// checks и судью, поэтому он идёт до них, а свои изменения мы коммитим сами (скилл не коммитит).
-// Падение git или самого скилла пуш не блокирует, но и тихо не проходит: причина уходит
-// в факты, в тред и в вердикт судьи.
-async function crossReviewStep({ ws, cfg, say, runImpl }) {
-  let stat;
-  try {
-    stat = ownDiffStat(ws.git, { base: ws.base, cwd: ws.dir });
-  } catch (err) {
-    say(`⚠ Кросс-ревью не прогнано: ${err.message}`);
-    return { ran: false, skipped: err.message };
-  }
-  if (!isSignificant({ ...stat, minChangedLines: cfg?.review?.minChangedLines })) {
-    say(`✓ Правка мелкая (${stat.changedLines} строк, новых файлов ${stat.newFiles}) — кросс-ревью не нужно.`);
-    return { ran: false, skipped: null };
-  }
-
-  say('🔎 Кросс-ревью (my-review) в worktree…');
-  // Что лежало в worktree до скилла и в каком виде: заметки агента и прочий мусор — не его
-  // правки, и в коммит, а значит в MR, они попасть не должны. Сравниваем по содержимому, а не
-  // по списку путей: файл мог быть грязным до скилла, а скилл правит именно его — такая правка
-  // обязана уехать в коммит, иначе находка ревьюера пропадает молча.
-  const before = dirtyFingerprint(ws.git, ws.dir);
-  const res = await runImpl({ cwd: ws.dir });
-  if (!res.ok) {
-    say(`⚠ Кросс-ревью не прогнано: ${res.skipped}`);
-    return { ran: false, skipped: res.skipped };
-  }
-  // Скилл правит файлы, но не коммитит: без этого его находки остались бы вне ветки,
-  // то есть вне диффа судьи и вне пуша. Коммитим только разницу с тем, что было до него,
-  // и никогда .claude/** — судья этих файлов не видит (ACCEPTANCE_PATHSPECS), значит
-  // принять их он не мог.
-  // Вместе с правкой скилла в коммит уедет и то, что агент не закоммитил в этом же файле.
-  // Это честно: дифф и checks снимаются после коммита, значит судья увидит всё целиком.
-  const after = dirtyFingerprint(ws.git, ws.dir);
-  const touched = [...after.keys()].filter((p) => !p.startsWith('.claude/') && after.get(p) !== before.get(p));
-  if (touched.length) {
-    ws.git(['add', '--', ...touched], ws.dir);
-    ws.git(['commit', '-m', 'fix: правки по кросс-ревью'], ws.dir);
-    say(`✅ Кросс-ревью внесло правки (${touched.length} файлов) — закоммитил, проверки и судья увидят их.`);
-  }
-  // Отчёт скилла — в журнал рана (say пишет события рана), а не в факты: судье он не нужен,
-  // а двадцать минут чужого вывода раздули бы его payload.
-  if (res.output) say(`Кросс-ревью:\n${res.output}`);
-  return { ran: true, skipped: null };
-}
+// changedPaths и dirtyFingerprint живут в cross-review.js рядом с шагом, который их зовёт.
+export { changedPaths, dirtyFingerprint } from '../cross-review.js';
 
 export const urgentFixAction = {
   name: 'urgent-fix',

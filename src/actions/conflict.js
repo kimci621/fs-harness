@@ -9,6 +9,7 @@ import { ACCEPTANCE_PATHSPECS } from '../judge/payload.js';
 import { runChecks, checksFact } from '../checks.js';
 import { makeGit, WORKTREE_ROOT, GIT_MAX_BUFFER } from '../workspace.js';
 import { CliError } from '../errors.js';
+import { crossReviewStep, runCrossReview } from '../cross-review.js';
 
 // Что показать судье: дифф решения, а не мержа. base..HEAD на мерж-коммите — это все
 // коммиты target (живой случай: 188 коммитов, 13 тысяч строк), решение в них тонет и
@@ -210,7 +211,7 @@ export const conflictAction = {
       'Функциональность обеих сторон должна остаться рабочей, приоритет веток равный.',
 
     // Механические факты после агента. Ни одного «по словам агента».
-    verify({ ws, pre, opts, say }) {
+    async verify({ ws, pre, opts, say }) {
       const { git, dir, base } = ws;
       // Незавершённый мерж — не результат: коммита нет, а конфликтники висят в индексе.
       // Без этой проверки ран «успешно» пушит несуществующее решение (живой случай из e2e-теста).
@@ -219,10 +220,16 @@ export const conflictAction = {
       if (mergeHead || unmerged.length) {
         throw new CliError(`Мерж не завершён: ${unmerged.length ? `нерешённые файлы: ${unmerged.map((l) => l.slice(3)).join(', ')}` : 'есть MERGE_HEAD, коммита нет'}. Проверь: git -C ${dir} status.`, 1, 'agent_failed');
       }
-      const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));
-      if (commitsAhead === 0) {
+      if (Number(git(['rev-list', '--count', `${base}..HEAD`], dir)) === 0) {
         throw new CliError(`Агент не создал коммитов в worktree (${dir}). Проверь вручную: git -C ${dir} status.`, 1, 'agent_failed');
       }
+      // Кросс-ревью — шаг автономного режима (watch --auto-resolve из fsh up --auto), а не
+      // поведение fsh conflict по умолчанию. Один раз на ран: доделка после судьи его не повторяет.
+      if (opts.crossReview && !pre.crossReview) {
+        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview });
+      }
+      // Коммиты и дифф считаем после кросс-ревью: его правки должны попасть к судье.
+      const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));
       const scope = resolutionScope(git, dir, base, pre.conflictFiles);
       const purity = pre.sync ? mergePurity(git, dir, base, `origin/${pre.workspace.baseRef}`) : null;
       return {
@@ -231,6 +238,7 @@ export const conflictAction = {
         head_sha: git(['rev-parse', 'HEAD'], dir),
         changed_files: scope.files,
         conflict_files: pre.conflictFiles,
+        cross_review: pre.crossReview ?? null,
         ...(pre.sync ? { sync: 'синхронизация без конфликтов: ветка просто обновлена от target, пустой дифф решения — норма', pure_merge: purity.pure } : {}),
         // Без файлов git grep прошёл бы по всему дереву и нашёл бы чужие ======= в доках.
         leftover_markers: !pre.conflictFiles.length ? [] : git(['grep', '-l', '-E', '^(<{7}|={7}|>{7})', 'HEAD', '--', ...pre.conflictFiles], dir, { allowFail: true })
@@ -302,6 +310,7 @@ export const conflictAction = {
         head_sha: facts.head_sha,
         commits_ahead: facts.commits_ahead,
         conflict_files: pre.conflictFiles,
+        cross_review: facts.cross_review,
         sync: Boolean(pre.sync),
         judge: verdict
           ? { decision: verdict.decision, confidence: verdict.confidence, summary: verdict.summary, profile: verdict.meta.profile, cost: verdict.meta.cost }

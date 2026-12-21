@@ -6,6 +6,7 @@ import { runChecks, checksFact } from '../checks.js';
 import { makeGit, WORKTREE_ROOT } from '../workspace.js';
 import { CliError } from '../errors.js';
 import { classify } from '../classify.js';
+import { crossReviewStep, runCrossReview } from '../cross-review.js';
 
 const THREAD_CRITERIA = {
   code_change: 'The reviewer asks to change the code: fix, rename, refactor, add a test, remove something.',
@@ -198,13 +199,20 @@ export const threadsAction = {
       `Разобрать ${pre.threads.length} нерешённых тредов ревью в MR !${mr.iid} «${mr.title}»: где ревьюер прав — поправить код, где нет — ответить по существу. ` +
       'Правки только по тредам, посторонние изменения запрещены. Ответы агент готовит текстом, отправляет их и резолвит треды fs-harness после приёмки.',
 
-    verify({ ws, pre, run, opts, say }) {
+    async verify({ ws, pre, run, opts, say }) {
       const { git, dir, base } = ws;
       const file = path.join(run.dir, 'replies.json');
       if (!existsSync(file)) {
         throw new CliError(`Агент не записал ответы в ${file}. Отправлять нечего.`, 1, 'agent_failed');
       }
       const replies = parseReplies(readFileSync(file, 'utf8'), pre.threads.map((t) => t.id));
+      // Кросс-ревью — шаг автономного режима (watch --auto-resolve из fsh up --auto), а не
+      // поведение fsh threads по умолчанию: руками его никто двадцать минут ждать не станет.
+      // Один раз на ран: доделка после судьи кросс-ревью не перезапускает.
+      if (opts.crossReview && !pre.crossReview) {
+        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview });
+      }
+      // Коммиты считаем после кросс-ревью: его правки уже в ветке, и судья обязан их увидеть.
       const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));
       return {
         commits_ahead: commitsAhead, // ноль — норма: тред мог требовать только ответа
@@ -217,6 +225,7 @@ export const threadsAction = {
         unknown_threads: replies.filter((r) => !r.known).map((r) => r.id),
         to_resolve: replies.filter((r) => r.resolve).length,
         replies,
+        cross_review: pre.crossReview ?? null,
         diff: commitsAhead ? git(['diff', `${base}..HEAD`, '--', ...ACCEPTANCE_PATHSPECS], dir) : '',
         checks: !commitsAhead
           ? 'не прогонялись: агент не менял код'
@@ -270,6 +279,7 @@ export const threadsAction = {
         head_sha: facts.head_sha,
         commits_ahead: facts.commits_ahead,
         threads_open: facts.threads_open,
+        cross_review: facts.cross_review,
         replied: published.replied,
         resolved: published.resolved,
         judge: verdict

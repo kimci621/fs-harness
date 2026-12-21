@@ -71,6 +71,8 @@ export function mmText(threads) {
       ? `, правки: ${threads.commits_ahead} коммит(ов), HEAD ${String(threads.head_sha ?? '').slice(0, 8)}`
       : ', без правок кода'));
   }
+  // Кросс-ревью не гейт: оно могло не прогнаться, а пуш всё равно состоялся — говорим прямо.
+  if (threads.cross_review?.skipped) parts.push(`кросс-ревью не прогнано: ${threads.cross_review.skipped}`);
   const text = parts.join('; ');
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
@@ -106,7 +108,7 @@ export async function processMR(c, env) {
     else if (c.threads) {
       const r = await runStep(env, threadsAction, c.iid, {});
       threads = r.res
-        ? { status: r.status, runId: r.runId, replied: r.res.replied ?? [], resolved: r.res.resolved ?? [], commits_ahead: r.res.commits_ahead ?? 0, head_sha: r.res.head_sha }
+        ? { status: r.status, runId: r.runId, replied: r.res.replied ?? [], resolved: r.res.resolved ?? [], commits_ahead: r.res.commits_ahead ?? 0, head_sha: r.res.head_sha, cross_review: r.res.cross_review ?? null }
         : r;
     }
 
