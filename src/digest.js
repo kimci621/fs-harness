@@ -57,8 +57,9 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
   // Фиксы, у которых кросс-ревью не прогналось: счёт и причины (одинаковые не повторяем).
   let noReview = 0;
   const reasons = new Set();
-  // Что уехало в origin: §F требует «что запушено» первой строкой содержимого.
-  const pushed = [];
+  // Что уехало в origin: §F требует строку «что запушено»; печатается она после счётчиков.
+  // Ключ — iid: два фикса в одну MR за сутки дают одну ссылку.
+  const pushed = new Map();
   let total = 0;
   for (const entry of Object.values(state.handled ?? {})) {
     // Записи приходят с диска: порченую пропускаем, но дайджест из-за неё не теряем.
@@ -67,10 +68,13 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
     // Начатый и упавший фикс помечен failed: в «поправил» он не идёт, иначе дайджест врёт.
     counts[entry.failed ? 'failed' : (GROUPS[entry.action] ?? 'other')]++;
     total++;
-    if (entry.fix?.mr) pushed.push(`!${entry.fix.mr.iid} ${entry.fix.mr.web_url}`);
+    // Запись пришла с диска и могла пережить смену версии: без обоих полей ссылки нет.
+    const mr = entry.fix?.mr;
+    if (mr?.iid && mr.web_url) pushed.set(mr.iid, `!${mr.iid} ${mr.web_url}`);
     if (entry.fix?.crossReviewSkipped) {
       noReview++;
-      reasons.add(entry.fix.crossReviewSkipped);
+      // Причина — хвост stderr: в скобки дайджеста она идёт одной строкой.
+      reasons.add(String(entry.fix.crossReviewSkipped).replace(/\s+/g, ' ').trim());
     }
   }
 
@@ -83,7 +87,7 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
     for (const [key, label] of ALWAYS) lines.push(`${label}: ${counts[key]}`);
     for (const [key, label] of EXTRA) if (counts[key]) lines.push(`${label}: ${counts[key]}`);
   }
-  if (pushed.length) lines.push(`Запушено: ${pushed.join(', ')}`);
+  if (pushed.size) lines.push(`Запушено: ${[...pushed.values()].join(', ')}`);
   if (noReview) lines.push(`Кросс-ревью не прогнано: ${noReview} (${[...reasons].join('; ')}).`);
   return lines.join('\n');
 }

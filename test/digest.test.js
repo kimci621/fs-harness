@@ -358,3 +358,38 @@ test('поднятый стоп-файл попадает в отправлен�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// --- задача 15: порченые записи и многострочные причины ---
+
+test('порченая запись о пуше не даёт строку «!undefined undefined»', () => {
+  const state = { handled: handled([
+    { at: FROM + 1, action: 'urgent-fix', fix: { mr: {} } },
+    { at: FROM + 2, action: 'urgent-fix', fix: { mr: { iid: 7, web_url: 'https://g/!7' } } },
+  ]) };
+  const text = buildDigest(state, { from: FROM, to: TO });
+  assert.doesNotMatch(text, /undefined/);
+  assert.match(text, /Запушено: !7 https:\/\/g\/!7$/m);
+});
+
+test('запись без единого годного MR не печатает пустую строку «Запушено»', () => {
+  const state = { handled: handled([{ at: FROM + 1, action: 'urgent-fix', fix: { mr: { iid: 7 } } }]) };
+  assert.doesNotMatch(buildDigest(state, { from: FROM, to: TO }), /Запушено/);
+});
+
+test('два фикса в одну MR за сутки: ссылка одна', () => {
+  const mr = { iid: 7, web_url: 'https://g/!7' };
+  const state = { handled: handled([
+    { at: FROM + 1, action: 'urgent-fix', fix: { mr } },
+    { at: FROM + 2, action: 'urgent-fix', fix: { mr } },
+  ]) };
+  assert.match(buildDigest(state, { from: FROM, to: TO }), /Запушено: !7 https:\/\/g\/!7$/m);
+});
+
+test('многострочная причина пропуска кросс-ревью схлопывается в одну строку', () => {
+  const state = { handled: handled([
+    { at: FROM + 1, action: 'urgent-fix', fix: { crossReviewSkipped: 'claude упал:\nstack 1\n  stack 2' } },
+  ]) };
+  const text = buildDigest(state, { from: FROM, to: TO });
+  const line = text.split('\n').find((l) => l.startsWith('Кросс-ревью'));
+  assert.equal(line, 'Кросс-ревью не прогнано: 1 (claude упал: stack 1 stack 2).');
+});
