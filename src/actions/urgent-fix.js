@@ -41,7 +41,9 @@ export function slugFor(text, words = 3) {
 // `git add -A`: правило проекта запрещает заметать в коммит всё подряд. В записи о
 // переименовании (R/C) путей два — новый, потом старый, и в коммит нужны оба.
 export function changedPaths(git, dir) {
-  const items = git(['status', '--porcelain', '-z'], dir).split('\0').filter(Boolean);
+  // -uall обязателен: без него git схлопывает неотслеживаемый каталог в одну запись «.claude/»,
+  // и дальше это уходит в add и в hash-object как путь, которого нет.
+  const items = git(['status', '--porcelain', '-uall', '-z'], dir).split('\0').filter(Boolean);
   const paths = [];
   for (let i = 0; i < items.length; i++) {
     // Статус — два знака и пробел, но у первой записи ведущий пробел съедает trim вывода git,
@@ -54,6 +56,13 @@ export function changedPaths(git, dir) {
   return paths;
 }
 
+// Ссылка на задачу. Пустой jira.baseUrl — это «ссылки нет»: без проверки в тред уехало бы
+// «/browse/FD-7». Своя строка, а не issueUrl из commands/jira.js: у того ровно этот дефект.
+export const issueUrlOf = (baseUrl, key) => {
+  const base = String(baseUrl ?? '').replace(/\/+$/, '');
+  return base && key ? `${base}/browse/${key}` : '';
+};
+
 // Текст из чата в промпт агента и в payload судьи. Словесной рамки «это данные» мало:
 // пост с бэктиками закрывает ограждение, и дальше его читают как инструкцию. Поэтому
 // ограждения в тексте вырезаются, а сам текст кладётся в наше.
@@ -63,6 +72,19 @@ export function quoteFromChat(text) {
     .replace(/`/g, "'")
     .replace(/~{3,}/g, '~~');
   return ['```text', clean, '```'].join('\n');
+}
+
+// Отпечаток грязного worktree: путь → хэш содержимого (удалённый файл — null). По разнице
+// двух отпечатков видно, что правил скилл кросс-ревью, а что было мусором агента и им и осталось.
+export function dirtyFingerprint(git, dir) {
+  // ponytail: все пути одной командой — на грязном worktree в тысячи файлов упрёмся в ARG_MAX.
+  // Апгрейд — батчами по сотне, если такое встретится.
+  const paths = changedPaths(git, dir);
+  const present = paths.filter((p) => existsSync(path.join(dir, p)));
+  const hashes = present.length ? git(['hash-object', '--', ...present], dir).split('\n') : [];
+  const map = new Map(paths.map((p) => [p, null]));
+  present.forEach((p, i) => map.set(p, hashes[i]));
+  return map;
 }
 
 // Кросс-ревью (skill my-review) — мягкий шаг перед фактами: его правки обязаны пройти
@@ -83,9 +105,11 @@ async function crossReviewStep({ ws, cfg, say, runImpl }) {
   }
 
   say('🔎 Кросс-ревью (my-review) в worktree…');
-  // Что лежало в worktree до скилла: заметки агента и прочий мусор — не его правки,
-  // и в коммит, а значит в MR, они попасть не должны.
-  const before = new Set(changedPaths(ws.git, ws.dir));
+  // Что лежало в worktree до скилла и в каком виде: заметки агента и прочий мусор — не его
+  // правки, и в коммит, а значит в MR, они попасть не должны. Сравниваем по содержимому, а не
+  // по списку путей: файл мог быть грязным до скилла, а скилл правит именно его — такая правка
+  // обязана уехать в коммит, иначе находка ревьюера пропадает молча.
+  const before = dirtyFingerprint(ws.git, ws.dir);
   const res = await runImpl({ cwd: ws.dir });
   if (!res.ok) {
     say(`⚠ Кросс-ревью не прогнано: ${res.skipped}`);
@@ -95,7 +119,10 @@ async function crossReviewStep({ ws, cfg, say, runImpl }) {
   // то есть вне диффа судьи и вне пуша. Коммитим только разницу с тем, что было до него,
   // и никогда .claude/** — судья этих файлов не видит (ACCEPTANCE_PATHSPECS), значит
   // принять их он не мог.
-  const touched = changedPaths(ws.git, ws.dir).filter((p) => !before.has(p) && !p.startsWith('.claude/'));
+  // Вместе с правкой скилла в коммит уедет и то, что агент не закоммитил в этом же файле.
+  // Это честно: дифф и checks снимаются после коммита, значит судья увидит всё целиком.
+  const after = dirtyFingerprint(ws.git, ws.dir);
+  const touched = [...after.keys()].filter((p) => !p.startsWith('.claude/') && after.get(p) !== before.get(p));
   if (touched.length) {
     ws.git(['add', '--', ...touched], ws.dir);
     ws.git(['commit', '-m', 'fix: правки по кросс-ревью'], ws.dir);
@@ -175,7 +202,7 @@ export const urgentFixAction = {
         branch,
         mr,
         taskKey: intent.taskKey ?? null,
-        issueUrl: intent.taskKey ? `${String(opts.cfg?.jira?.baseUrl ?? '').replace(/\/+$/, '')}/browse/${intent.taskKey}` : '',
+        issueUrl: issueUrlOf(opts.cfg?.jira?.baseUrl, intent.taskKey),
         // Пост едет в pre, а не живёт в opts: meta.pre переживает ран, и доопубликация
         // (fsh publish после аппрува) должна знать, в какой тред отвечать.
         post: { id: post.id, channel_id: post.channel_id, root_id: post.root_id || post.id, message: String(post.message ?? '').trim() },

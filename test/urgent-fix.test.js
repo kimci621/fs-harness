@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { changedPaths, makeRunFix, slugFor, urgentFixAction } from '../src/actions/urgent-fix.js';
+import { changedPaths, issueUrlOf, makeRunFix, slugFor, urgentFixAction } from '../src/actions/urgent-fix.js';
 import { makeGit } from '../src/workspace.js';
 import { pause, resume } from '../src/pause.js';
 import { CliError } from '../src/errors.js';
@@ -181,6 +181,10 @@ test('ссылка на задачу и текст поста для промп�
     });
     const pre = await runPrecheck(ctxWith(), opts);
     assert.equal(pre.issueUrl, 'https://jira.example/browse/FD-7');
+    // Пустой jira.baseUrl (дефолт конфига) — значит ссылки нет, а не «/browse/FD-7».
+    assert.equal(issueUrlOf('', 'FD-7'), '');
+    assert.equal(issueUrlOf('https://jira.example', null), '');
+    assert.equal((await runPrecheck(ctxWith(), optsWith(dir, { intent: { taskKey: 'FD-7' } }))).issueUrl, '');
 
     const vars = a.context({ ctx: ctxWith(), opts, pre, ws: { dir: '/tmp/wt' }, run: { id: 'r1' }, say: () => {} });
     assert.equal(vars.post_text.split('```').length, 3, 'ровно одно ограждение — своё');
@@ -283,6 +287,33 @@ test('в коммит кросс-ревью идут только его пра�
   }
 });
 
+test('файл был грязным до кросс-ревью, скилл правит его же: правка не теряется', async () => {
+  const repo = repoWithCommit();
+  try {
+    // Агент оставил app.txt грязным и бросил рядом черновик.
+    writeFileSync(path.join(repo.dir, 'app.txt'), 'недоделка агента\n');
+    writeFileSync(path.join(repo.dir, 'scratch.txt'), 'черновик агента\n');
+
+    const facts = await a.verify({
+      ws: wsOf(repo),
+      pre: {},
+      opts: optsWith(repo.dir, {
+        runCrossReview: async () => {
+          writeFileSync(path.join(repo.dir, 'app.txt'), 'правка ревьюера\n');
+          return { ok: true, output: '' };
+        },
+      }),
+      say: () => {},
+    });
+
+    assert.deepEqual(facts.changed_files, ['app.txt']);
+    assert.match(facts.diff, /правка ревьюера/, 'находка ревьюера дошла до коммита и до судьи');
+    assert.match(makeGit(repo.dir)(['status', '--porcelain']), /scratch\.txt/, 'нетронутый черновик так и не закоммичен');
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
 test('дифф мелкий: кросс-ревью не зовётся вовсе', async () => {
   const repo = repoWithCommit();
   try {
@@ -340,6 +371,9 @@ test('агент не наработал коммитов: фикса нет, р
 // Публикация на заглушках git/GitLab/Mattermost: проверяем, куда ушёл push и что в треде.
 function publishStubs({ mr = null } = {}) {
   const calls = { pushed: [], created: [], posted: [] };
+  // Свой корень состояния: без него isPaused смотрит в настоящий ~/.local/state и тесты
+  // краснеют, если у владельца поднят fsh pause.
+  const stateRoot = mkdtempSync(path.join(tmpdir(), 'urgent-fix-publish-'));
   const ws = {
     dir: '/tmp/wt',
     git: (args) => {
@@ -357,7 +391,7 @@ function publishStubs({ mr = null } = {}) {
     mm: () => ({ post: async (channelId, message, o) => { calls.posted.push({ channelId, message, rootId: o?.rootId }); return { id: 'p-new' }; } }),
     cfg: cfgWith(),
   };
-  return { calls, ws, ctx };
+  return { calls, ws, ctx, opts: { stateRoot }, cleanup: () => rmSync(stateRoot, { recursive: true, force: true }) };
 }
 
 // pre в том виде, в каком его видит publish: он живёт в meta.json рана и переживает его,
@@ -384,14 +418,16 @@ const factsOf = (over = {}) => ({
 });
 
 test('кросс-ревью не прогналось — пуш идёт, в ответе есть строка про это', async () => {
-  const { calls, ws, ctx } = publishStubs();
+  const { calls, ws, ctx, opts, cleanup } = publishStubs();
   const published = await a.publish({
     ctx,
+    opts,
     pre: preOf(),
     ws,
     facts: factsOf({ cross_review: { ran: true, skipped: 'таймаут' } }),
     say: () => {},
   });
+  cleanup();
 
   assert.equal(calls.pushed.length, 1, 'падение кросс-ревью пуш не блокирует');
   assert.match(calls.pushed[0], /HEAD:fix\/oplata/);
@@ -405,26 +441,25 @@ test('кросс-ревью не прогналось — пуш идёт, в о
 });
 
 test('паузу подняли, пока работал агент: пуша нет, причина названа, worktree цел', async () => {
-  const { calls, ws, ctx } = publishStubs();
-  const stateRoot = mkdtempSync(path.join(tmpdir(), 'urgent-fix-publish-pause-'));
+  const { calls, ws, ctx, opts, cleanup } = publishStubs();
   try {
-    pause(stateRoot);
+    pause(opts.stateRoot);
     await assert.rejects(
-      () => a.publish({ ctx, opts: { stateRoot }, pre: preOf(), ws, facts: factsOf(), say: () => {} }),
+      () => a.publish({ ctx, opts, pre: preOf(), ws, facts: factsOf(), say: () => {} }),
       (e) => e instanceof CliError && e.code === 'paused' && /fsh publish/.test(e.message),
     );
     assert.deepEqual(calls.pushed, [], 'ветка в origin не уехала');
     assert.deepEqual(calls.posted, []);
   } finally {
-    rmSync(stateRoot, { recursive: true, force: true });
+    cleanup();
   }
 });
 
 test('ответ в тред: ссылки на MR и задачу, честная строка про проверки', async () => {
-  const { calls, ws, ctx } = publishStubs();
+  const { calls, ws, ctx, opts, cleanup } = publishStubs();
   await a.publish({
     ctx,
-    opts: optsWith('/tmp/p'),
+    opts,
     pre: preOf({ taskKey: 'FD-7', issueUrl: 'https://jira.example/browse/FD-7' }),
     ws,
     facts: factsOf({ checks: 'не прогонялись: в worktree нет node_modules' }),
@@ -435,13 +470,15 @@ test('ответ в тред: ссылки на MR и задачу, честна
   assert.match(calls.posted[0].message, /https:\/\/jira\.example\/browse\/FD-7/);
   assert.match(calls.posted[0].message, /Проверки не прогонялись: в worktree нет node_modules\./);
   assert.doesNotMatch(calls.posted[0].message, /Проверено локально/);
+  cleanup();
 });
 
 test('MR уже был: пушим в его ветку, второй MR не заводим', async () => {
   const mr = { iid: 42, source_branch: 'feature/FD-7', web_url: 'https://gl/42' };
-  const { calls, ws, ctx } = publishStubs({ mr });
+  const { calls, ws, ctx, opts, cleanup } = publishStubs({ mr });
   const published = await a.publish({
     ctx,
+    opts,
     pre: preOf({ branch: 'feature/FD-7', mr, taskKey: 'FD-7' }),
     ws,
     facts: factsOf(),
@@ -452,13 +489,15 @@ test('MR уже был: пушим в его ветку, второй MR не з
   assert.equal(published.mr.iid, 42);
   assert.match(calls.posted[0].message, /https:\/\/gl\/42/);
   assert.doesNotMatch(calls.posted[0].message, /Кросс-ревью не прогнано/);
+  cleanup();
 });
 
 test('ответ в тред не ушёл: работа уже запушена, ран не падает', async () => {
-  const { calls, ws, ctx } = publishStubs();
+  const { calls, ws, ctx, opts, cleanup } = publishStubs();
   ctx.mm = () => ({ post: async () => { throw new Error('чат отвалился'); } });
   const published = await a.publish({
     ctx,
+    opts,
     pre: preOf(),
     ws,
     facts: factsOf(),
@@ -466,6 +505,7 @@ test('ответ в тред не ушёл: работа уже запушена
   });
   assert.equal(published.replied, false);
   assert.equal(calls.pushed.length, 1);
+  cleanup();
 });
 
 test('makeRunFix: слушатель запускает действие без вопросов и отдаёт ему пост', async () => {
