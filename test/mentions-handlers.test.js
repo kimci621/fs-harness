@@ -162,25 +162,38 @@ test('сбой проверки стоп-файла валит обработч�
   assert.equal(fixes.length, 0);
 });
 
-test('задача до «В работе»: отвечает, что без автора не берётся', async () => {
-  const { deps, posts, deploys, prompts } = makeDeps({
-    jira: () => ({ issue: async () => ({ fields: { status: { name: 'К выполнению', statusCategory: { key: 'new' } } } }) }),
-  });
+const todo = () => ({ issue: async () => ({ fields: { status: { name: 'К выполнению', statusCategory: { key: 'new' } } } }) });
+
+test('задача ещё не в работе: деплой не запускается, в тред уходит отказ', async () => {
+  const { deps, posts, deploys, prompts } = makeDeps({ jira: todo });
   const res = await handleMention(post(OWN, 'выкати FD-8096 на dev1'), sanitizeIntent({ kind: 'deploy', taskKey: 'FD-8096', slot: 1 }), deps);
   assert.equal(res.action, 'task-not-started');
   assert.equal(deploys.length, 0);
   assert.equal(prompts.length, 0);
-  assert.match(lastText(posts), /FD-8096/);
-  assert.match(lastText(posts), /без|не возьм/i);
+  assert.match(lastText(posts), /FD-8096 ещё не в работе/);
+  assert.match(lastText(posts), /не возьмусь/);
 });
 
-test('задача «В работе»: кода ещё нет, тоже не берёмся', async () => {
-  const { deps, prompts } = makeDeps({
+test('задача «В работе»: ветка есть, просьбу выкатить выполняем', async () => {
+  const { deps, deploys } = makeDeps({
     jira: () => ({ issue: async () => ({ fields: { status: { name: 'В работе', statusCategory: { key: 'indeterminate' } } } }) }),
   });
+  const res = await handleMention(
+    post(OWN, 'выкати FD-8096 на dev3'),
+    sanitizeIntent({ kind: 'deploy', taskKey: 'FD-8096', slot: 3 }),
+    deps,
+  );
+  assert.equal(res.action, 'deploy');
+  assert.equal(deploys.length, 1);
+  assert.equal(deploys[0].query, 'FD-8096');
+});
+
+test('вопрос контуром задачи не ограничен: отвечаем и по незапущенной задаче', async () => {
+  const { deps, prompts, posts } = makeDeps({ jira: todo });
   const res = await handleMention(post(STRANGER, 'как это проверить, FD-8096?'), sanitizeIntent({ kind: 'question', taskKey: 'FD-8096' }), deps);
-  assert.equal(res.action, 'task-not-started');
-  assert.equal(prompts.length, 0);
+  assert.equal(res.action, 'question');
+  assert.equal(prompts.length, 1);
+  assert.match(lastText(posts), /Paywall\.vue/);
 });
 
 test('срочный фикс контуром задачи не ограничен: статус не спрашивается', async () => {
@@ -191,6 +204,46 @@ test('срочный фикс контуром задачи не огранич�
   await handleMention(post(OWN, 'прод лежит, FD-8096'), sanitizeIntent({ kind: 'urgent-fix', taskKey: 'FD-8096' }), deps);
   assert.equal(asked, 0);
   assert.equal(fixes.length, 1);
+});
+
+test('найденный агентом баг доходит до чата отдельным блоком', async () => {
+  const response = '[BUG_DETECTED]\nСуть бага: кнопка скрыта\n[/BUG_DETECTED]\nПодробный разбор.';
+  const { deps, posts } = makeDeps({ agent: async () => ({ response, sessionId: null }) });
+  await handleMention(post(STRANGER, 'почему не видно кнопку?'), sanitizeIntent({ kind: 'question' }), deps);
+  assert.match(lastText(posts), /баг/i);
+  assert.match(lastText(posts), /кнопка скрыта/);
+  assert.match(lastText(posts), /Подробный разбор\./);
+  assert.match(lastText(posts), /@emil\.latypov/);
+});
+
+test('ответ из одного блока [BUG_DETECTED] не превращается в пустое сообщение', async () => {
+  const response = '[BUG_DETECTED]\nСуть бага: падает на пустом профиле\n[/BUG_DETECTED]';
+  const { deps, posts } = makeDeps({ agent: async () => ({ response, sessionId: null }) });
+  await handleMention(post(STRANGER, 'это баг?'), sanitizeIntent({ kind: 'question' }), deps);
+  assert.match(lastText(posts), /падает на пустом профиле/);
+  assert.ok(lastText(posts).trim().length > 50);
+});
+
+test('длинный ответ режется на несколько постов, все в тот же тред', async () => {
+  const response = `${'строка ответа агента. '.repeat(1500)}хвост`;
+  assert.ok(response.length > 15000);
+  const { deps, posts } = makeDeps({ agent: async () => ({ response, sessionId: null }) });
+  await handleMention(post(STRANGER, 'расскажи подробно'), sanitizeIntent({ kind: 'question' }), deps);
+  assert.ok(posts.length > 1, `постов: ${posts.length}`);
+  assert.ok(posts.every((p) => p.message.length <= 15000));
+  assert.ok(posts.every((p) => p.rootId === 'p1'));
+  assert.match(lastText(posts), /хвост$/);
+});
+
+test('кривая onVacationUntil валит отказ, а не уходит в чат без срока', async () => {
+  const { deps, posts } = makeDeps({
+    cfg: { jira: {}, mentions: { onVacationUntil: '27 декабря', fallbackContact: '@emil.latypov' } },
+  });
+  await assert.rejects(
+    () => handleMention(post(STRANGER, 'поправь'), sanitizeIntent({ kind: 'urgent-fix' }), deps),
+    /onVacationUntil/,
+  );
+  assert.equal(posts.length, 0);
 });
 
 test('упавший деплой отвечает в тред ошибкой, а не молчит', async () => {

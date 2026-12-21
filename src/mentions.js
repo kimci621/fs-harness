@@ -5,7 +5,7 @@ import { ISSUE_KEY } from './jira.js';
 import { renderTemplate } from './prompts.js';
 import { readSecret } from './secrets.js';
 import {
-  buildQaPrompt, fetchJiraTask, findTaskBranch, getBranchDiffStat,
+  buildQaPrompt, fetchJiraTask, findTaskBranch, formatBugAlert, getBranchDiffStat,
   parseQaResponse, runQaAgent, runQaDeploy, splitMessage,
 } from './commands/qa-bot.js';
 
@@ -137,22 +137,23 @@ const deployable = (b) => Boolean(b)
   && !b.startsWith('origin/')
   && !/^\.+$/.test(b);
 
-// Статус до «В работе» включительно: кода ещё нет, браться за задачу без владельца не за что.
-// Категория new — это все «К выполнению»/бэклог, плюс сам статус «В работе» по имени.
-const notStarted = (status) => status?.statusCategory?.key === 'new'
-  || /^(в работе|in progress)$/i.test(status?.name ?? '');
+// Задача ещё не запущена: категория new — это «К выполнению» и бэклог, кода по ней нет.
+// «В работе» сюда не входит: по ней уже есть ветка, и просьбу выкатить её надо выполнять.
+const notStarted = (status) => status?.statusCategory?.key === 'new';
 
 // «2026-12-27» → «27.12»: дата уходит в текст человеку, а не в сравнение.
+// Формат не угадываем: отказ без срока — это молчаливая порча текста в чат на всю неделю.
 const untilText = (raw) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw ?? ''));
-  return m ? `${m[3]}.${m[2]}` : '';
+  if (!m) throw new Error(`mentions.onVacationUntil: ожидалась дата YYYY-MM-DD, получено ${JSON.stringify(raw)}`);
+  return `${m[3]}.${m[2]}`;
 };
 
 const refusal = (cfg) => {
   const until = untilText(cfg?.mentions?.onVacationUntil);
   const contact = cfg?.mentions?.fallbackContact || '';
   return [
-    `Я в отпуске${until ? ` до ${until}` : ''}, правки и деплой по просьбе не делаю.`,
+    `Я в отпуске до ${until}, правки и деплой по просьбе не делаю.`,
     contact ? `Срочное: ${contact}.` : '',
   ].filter(Boolean).join(' ');
 };
@@ -189,8 +190,9 @@ export async function handleMention(post, intent, deps) {
     return { action: 'declined', replied: true };
   }
 
-  // Срочный фикс по определению про поломку в выкаченном коде, статусом задачи он не ограничен.
-  if (intent.taskKey && intent.kind !== 'urgent-fix') {
+  // Контур задач ограничивает только пишущие действия: вопрос — это чтение, на него отвечаем
+  // всегда. Срочный фикс тоже не ограничен: он про поломку в уже выкаченном коде.
+  if (writing && intent.kind !== 'urgent-fix' && intent.taskKey) {
     if (typeof jira !== 'function') throw new TypeError('handleMention: не передан deps.jira');
     const issue = await jira().issue(intent.taskKey);
     if (notStarted(issue?.fields?.status)) {
@@ -240,6 +242,17 @@ export async function handleMention(post, intent, deps) {
     }),
     cwd: projectDir,
   });
-  await reply(parseQaResponse(response).cleanResponse);
+  // Найденный баг уходит в чат отдельным блоком, как у QA-бота: иначе разбор теряется,
+  // а ответ из одного блока [BUG_DETECTED] превратился бы в пустое сообщение.
+  const { hasBug, bugDetails, cleanResponse } = parseQaResponse(response);
+  await reply(hasBug
+    ? formatBugAlert({
+      taskKey: intent.taskKey ?? '',
+      bugDetails,
+      cleanResponse,
+      // В отпуске подключать некого, кроме запасного контакта; «@» ставит сам formatBugAlert.
+      developer: (cfg?.mentions?.fallbackContact || '').replace(/^@/, ''),
+    })
+    : cleanResponse);
   return { action: 'question', replied: true };
 }
