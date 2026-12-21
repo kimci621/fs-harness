@@ -357,3 +357,49 @@ test('up --auto --dry-run: живая проверка прошла — ok', asy
   });
   assert.deepEqual(await res, { ok: true, dryRun: true });
 });
+
+// --- автономный режим кладёт рабочие токены детям ---
+
+test('up --auto: читает mattermost и jira при старте и отдаёт детям в env', () => {
+  const started = [];
+  cmdUp({ auto: true }, {
+    env: { FS_HARNESS_TELEGRAM: 't' },
+    readSecretImpl: (name) => ({ mattermost: 'mm-t0ken', jira: 'jira-t0ken' })[name] ?? null,
+    spawn: (_node, _args, o) => { started.push(o.env); return { pid: 1, on: () => {}, kill: () => {} }; },
+    argv: ['node', 'fsh'],
+    onSignal: () => {},
+    log: () => {},
+  });
+  assert.ok(started.length);
+  // Экран при старте разблокирован, дальше гаснет: детям достаётся только то, что уже в env.
+  assert.ok(started.every((e) => e.FS_HARNESS_MATTERMOST === 'mm-t0ken' && e.FS_HARNESS_JIRA === 'jira-t0ken'));
+});
+
+test('up без --auto: рабочие токены детям не раздаются', () => {
+  const started = [];
+  cmdUp({}, {
+    env: { FS_HARNESS_TELEGRAM: 't' },
+    readSecretImpl: (name) => ({ mattermost: 'mm-t0ken', jira: 'jira-t0ken' })[name] ?? null,
+    spawn: (_node, _args, o) => { started.push(o.env); return { pid: 1, on: () => {}, kill: () => {} }; },
+    argv: ['node', 'fsh'],
+    onSignal: () => {},
+    log: () => {},
+  });
+  assert.ok(started.every((e) => e.FS_HARNESS_MATTERMOST === undefined && e.FS_HARNESS_JIRA === undefined));
+});
+
+test('up --auto: нет ключа — предупреждение, но запуск идёт', () => {
+  const logs = [];
+  const started = [];
+  cmdUp({ auto: true }, {
+    env: { FS_HARNESS_TELEGRAM: 't' },
+    readSecretImpl: () => null,
+    spawn: (_node, _args, o) => { started.push(o.env); return { pid: 1, on: () => {}, kill: () => {} }; },
+    argv: ['node', 'fsh'],
+    onSignal: () => {},
+    log: (m) => logs.push(m),
+  });
+  assert.ok(started.length);
+  assert.match(logs.join('\n'), /нет ключа mattermost/);
+  assert.match(logs.join('\n'), /нет ключа jira/);
+});

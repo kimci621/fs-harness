@@ -99,12 +99,12 @@ export function daemonSecretsNeeded(cfg = {}, { auto = false } = {}) {
     needed.push({ name: 'telegram', why: tg.approvals ? 'бот и уведомления' : 'уведомления watcher', vars: envNames('telegram') });
   }
   // В автономном режиме демон работает на залоченном экране: keychain там не отдаёт ничего,
-  // поэтому рабочие токены обязаны лежать в env.
+  // поэтому рабочие токены обязаны лежать в env. Сам `fsh up --auto` их туда и кладёт,
+  // прочитав при старте, — но если слушатель поднимают отдельной командой, класть некому.
+  // glab здесь нет: его токен лежит в обычном файле конфига, экран ему не помеха.
   if (auto) {
     if (cfg.mattermost?.baseUrl) needed.push({ name: 'mattermost', why: 'чтение упоминаний и ответы', vars: envNames('mattermost') });
     if (cfg.jira?.baseUrl) needed.push({ name: 'jira', why: 'статусы задач', vars: envNames('jira') });
-    // glab свои FS_HARNESS_* не знает: ему нужен GITLAB_TOKEN.
-    needed.push({ name: 'gitlab', why: 'MR и пуши через glab', vars: ['GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN'] });
   }
   return needed;
 }

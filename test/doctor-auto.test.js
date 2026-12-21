@@ -14,7 +14,7 @@ const envNamesOf = (issues) => issues.map((i) => i.envName).sort();
 
 test('--auto: токен MM только в keychain — это проблема', () => {
   const issues = daemonSecretIssues(cfgAuto, { FS_HARNESS_TELEGRAM: 't' }, { auto: true });
-  assert.deepEqual(envNamesOf(issues), ['FS_HARNESS_JIRA', 'FS_HARNESS_MATTERMOST', 'GITLAB_TOKEN']);
+  assert.deepEqual(envNamesOf(issues), ['FS_HARNESS_JIRA', 'FS_HARNESS_MATTERMOST']);
   // В каждой претензии — зачем ключ нужен, значение ключа нигде не всплывает.
   assert.ok(issues.every((i) => i.why && !String(JSON.stringify(i)).includes('t0ken')));
 });
@@ -22,7 +22,7 @@ test('--auto: токен MM только в keychain — это проблема
 test('--auto: ключи в env — претензий нет', () => {
   const env = {
     FS_HARNESS_TELEGRAM: 't0ken', FS_HARNESS_MATTERMOST: 't0ken',
-    JIRA_API_TOKEN: 't0ken', GITLAB_TOKEN: 't0ken',
+    JIRA_API_TOKEN: 't0ken',
   };
   assert.deepEqual(daemonSecretIssues(cfgAuto, env, { auto: true }), []);
 });
@@ -35,12 +35,17 @@ test('без --auto проверка прежняя (только telegram)', ()
 
 test('--auto: Mattermost и Jira не настроены — из env их никто не требует', () => {
   const issues = daemonSecretIssues({ telegram: { bot_token: 'x' } }, {}, { auto: true });
-  assert.deepEqual(envNamesOf(issues), ['GITLAB_TOKEN']);
+  assert.deepEqual(envNamesOf(issues), []);
+});
+
+test('--auto: GITLAB_TOKEN не требуется — токен glab лежит в файле конфига, не в keychain', () => {
+  const issues = daemonSecretIssues(cfgAuto, { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't', FS_HARNESS_JIRA: 't' }, { auto: true });
+  assert.deepEqual(issues, []);
 });
 
 const base = {
   cfg: cfgAuto,
-  env: { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't', FS_HARNESS_JIRA: 't', GITLAB_TOKEN: 't' },
+  env: { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't', FS_HARNESS_JIRA: 't' },
   paused: false,
   pmsetOut: ' standby             1\n sleep                0\n hibernatemode        3\n',
   now: new Date('2026-12-21T10:00:00Z'),
@@ -100,7 +105,7 @@ test('секреты: конфиги проектов проверяются в�
   const checks = autoReadiness({
     ...base,
     cfg: { ...cfgAuto, jira: {} },
-    env: { FS_HARNESS_TELEGRAM: 't', GITLAB_TOKEN: 't', FS_HARNESS_MATTERMOST: 't' },
+    env: { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't' },
     projectCfgs: [{ jira: { baseUrl: 'https://jira.example' } }],
   });
   const c = pick(checks, 'авто: секреты');
@@ -131,7 +136,7 @@ test('секреты: зелёный пункт перечисляет толь�
   const checks = autoReadiness({
     ...base,
     cfg: { mattermost: { baseUrl: 'https://mm.example' }, telegram: { chat_id: '1' }, mentions: cfgAuto.mentions },
-    env: { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't', GITLAB_TOKEN: 't' },
+    env: { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't' },
   });
   const c = pick(checks, 'авто: секреты');
   assert.equal(c.ok, true);

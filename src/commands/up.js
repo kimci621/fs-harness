@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { CliError } from '../errors.js';
-import { readSecret } from '../secrets.js';
+import { readSecret, envNames } from '../secrets.js';
 import { syncMainBranches } from '../branch-sync.js';
 import { STATE_ROOT, isPaused } from '../pause.js';
 import { intervalSecondsOf } from './mentions.js';
@@ -66,6 +66,20 @@ function dryRunReport({ opts, commandList, mentions, delays, stateRoot, isPaused
   });
 }
 
+// Рабочие токены детям. `up --auto` запускает человек с разблокированного экрана, keychain в этот
+// момент отдаёт всё; дальше экран гаснет, и для демонов остаётся только то, что уже в env.
+// glab сюда не входит: его токен лежит в файле конфига, а не в keychain.
+function autoSecrets(readSecretImpl, env, log) {
+  const out = {};
+  for (const name of ['mattermost', 'jira']) {
+    const value = readSecretImpl(name, { env, required: false });
+    const [envName] = envNames(name);
+    if (value) out[envName] = value;
+    else log(`⚠️  fsh up --auto: нет ключа ${name} — демоны останутся без ${envName}.`);
+  }
+  return out;
+}
+
 export function cmdUp(opts = {}, deps = {}) {
   const {
     env = process.env,
@@ -105,7 +119,7 @@ export function cmdUp(opts = {}, deps = {}) {
 
   // FS_HARNESS_AUTO поднимает слушатель упоминаний поверх mentions.enabled: false — ровно на время
   // этих процессов, конфиг на диске не меняется.
-  const childEnv = { ...env, FS_HARNESS_TELEGRAM: token, ...(opts.auto ? { FS_HARNESS_AUTO: '1' } : {}) };
+  const childEnv = { ...env, FS_HARNESS_TELEGRAM: token, ...(opts.auto ? { FS_HARNESS_AUTO: '1', ...autoSecrets(readSecretImpl, env, log) } : {}) };
 
   // QA-бот живёт в Mattermost и сам читает свой токен; здесь только решаем, поднимать ли его.
   const commandList = opts.auto
