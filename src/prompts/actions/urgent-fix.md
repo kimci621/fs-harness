@@ -1,6 +1,6 @@
 ---
 id: urgent-fix
-vars: [repo, post_text, post_url, task_key, branch, target_branch, mr_url, project_dir, worktree, checks]
+vars: [repo, post_text, post_url, task_key, branch, target_branch, mr_url, project_dir, worktree, checks, voice]
 judge: acceptance
 ---
 
@@ -46,4 +46,9 @@ judge: acceptance
 7. **НЕ пуши.** Push, MR и ответ в чат сделает fs-harness сам — после судьи. `git push` запрещён.
 
 В конце ответа кратко: что было сломано и почему, что поправил, какие проверки прогнаны и
-с каким результатом, хэш последнего коммита.
+с каким результатом, хэш последнего коммита. Этот отчёт читает человек и из него же растёт
+ответ в тред, поэтому пиши по правилам ниже.
+
+## Как писать текст людям
+
+{{voice}}

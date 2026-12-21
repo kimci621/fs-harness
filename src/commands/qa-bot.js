@@ -11,6 +11,7 @@ import { CliError } from '../errors.js';
 import { createMattermost } from '../mattermost.js';
 import { makeGit } from '../workspace.js';
 import { createJira } from '../jira.js';
+import { voiceText } from '../prompts.js';
 import { createGlab } from '../glab.js';
 import { cmdDeploy } from './deploy.js';
 import { createGrowthBook } from '../growthbook.js';
@@ -110,6 +111,9 @@ export function buildQaPrompt({
     '  [/BUG_DETECTED]',
     '  После этого блока дай тестировщику подробный разбор ситуации.',
     '- Если баг не обнаружен, отвечай прямо, дружелюбно и понятно без блока [BUG_DETECTED].',
+    '',
+    'КАК ПИСАТЬ ТЕКСТ:',
+    voiceText(),
   ].filter(Boolean).join('\n');
 }
 

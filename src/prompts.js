@@ -50,11 +50,18 @@ export function loadTemplate(name, { projectDir } = {}) {
   throw new CliError(`Нет шаблона промпта "${name}". Искал:\n  ${tried.join('\n  ')}`, 1, 'prompt_missing');
 }
 
+// Манера речи владельца: один файл на все промпты, которые пишут текст людям.
+// Нет файла — падаем, как на любом пропавшем шаблоне: молчаливый ответ не его голосом хуже.
+export const voiceText = ({ projectDir } = {}) => loadTemplate('voice', { projectDir }).body;
+
 // Строгость — наш слой: mustache молча рендерит пропущенную переменную в пустоту,
 // а промпт без переменной это испорченное задание агенту, а не мелочь.
 export function renderTemplate(name, vars = {}, { projectDir, strict = true } = {}) {
   const tpl = loadTemplate(name, { projectDir });
   const declared = Array.isArray(tpl.meta.vars) ? tpl.meta.vars : [];
+  // voice подставляется сама: её просит промпт, а не вызывающий код, и плыть по вызовам
+  // через все context() ей незачем. Переданную явно не трогаем — оверрайд должен работать.
+  if (declared.includes('voice') && vars.voice === undefined) vars = { ...vars, voice: voiceText({ projectDir }) };
   const missing = declared.filter((v) => vars[v] === undefined);
   if (strict && missing.length) {
     throw new CliError(`Шаблон "${name}" (${tpl.source}) ждёт переменные, которых нет: ${missing.join(', ')}.`, 1, 'prompt_var_missing');
