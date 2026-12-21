@@ -251,3 +251,56 @@ test('повтор после сбоя перечитывает конфиг: в
   const on = await run(true);
   assert.deepEqual(on.resolved, [7, 7], 'при включённом повтор идёт');
 });
+
+// --- задача 15: --dry-run ---
+
+const dryRun = (opts, extra = {}) => {
+  const logs = [];
+  const res = cmdUp({ ...opts, dryRun: true }, {
+    env: { FS_HARNESS_TELEGRAM: 't' },
+    readSecretImpl: () => null,
+    spawn: () => assert.fail('dry-run не должен ничего запускать'),
+    argv: ['node', 'fsh'],
+    onSignal: () => assert.fail('dry-run не должен вешать обработчики сигналов'),
+    log: (m) => logs.push(m),
+    mentions: {
+      intervalSeconds: 300, allowed: ['oksana', 'amkopyt'], maxFixesPerDay: 3,
+      onVacationUntil: '2026-12-27', fallbackContact: '@emil.latypov',
+    },
+    isPausedImpl: () => false,
+    stateRoot: '/tmp/fsh-dry',
+    ...extra,
+  });
+  return { logs, out: logs.join('\n'), res };
+};
+
+test('up --auto --dry-run: ничего не запускает и печатает состав режима', () => {
+  const { out, res } = dryRun({ auto: true });
+  assert.deepEqual(res, { ok: true, dryRun: true });
+  // Процессы берутся из того же списка, что и настоящий запуск.
+  assert.match(out, /bot, watch --daemon --auto-resolve, mentions --daemon/);
+  assert.match(out, /oksana, amkopyt/);
+  assert.match(out, /срочных фиксов в сутки 3/);
+  assert.match(out, /раз в 300 с/);
+  assert.match(out, /30, 60, 120, 300 с/);
+  assert.match(out, /2026-12-27/);
+  assert.match(out, /@emil\.latypov/);
+  assert.match(out, /\/tmp\/fsh-dry\/PAUSE/);
+  assert.match(out, /не поднят/);
+});
+
+test('up --dry-run без --auto: список процессов обычный', () => {
+  const { out } = dryRun({});
+  assert.match(out, /Процессы: bot, watch --daemon$/m);
+});
+
+test('up --auto --dry-run: поднятый стоп-файл и пустой белый список видны', () => {
+  const { out } = dryRun({ auto: true }, { isPausedImpl: () => true, mentions: { allowed: [] } });
+  assert.match(out, /поднят/);
+  assert.match(out, /пуст/);
+});
+
+test('up --auto --dry-run: паузы перезапуска берутся из конфига', () => {
+  const { out } = dryRun({ auto: true }, { restartBackoffSeconds: [5, 10] });
+  assert.match(out, /5, 10 с/);
+});

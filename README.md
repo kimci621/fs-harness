@@ -327,6 +327,7 @@ Watcher сам ничего не чинит и в очередь заданий 
 ```bash
 fsh doctor --auto            # проверка перед отъездом: секреты, чат, сон машины, пауза, белый список
 export FS_HARNESS_MATTERMOST=… FS_HARNESS_JIRA=… GITLAB_TOKEN=… FS_HARNESS_TELEGRAM=…
+fsh up --auto --dry-run      # что именно включится: процессы, белый список, лимиты, стоп-файл
 caffeinate -s fsh up --auto  # четыре процесса на переднем плане; Ctrl+C гасит всё
 fsh auto pause               # выключатель: пишущие действия больше не стартуют
 fsh auto resume              # снять паузу

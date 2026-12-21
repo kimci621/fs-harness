@@ -8,6 +8,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { CliError } from '../errors.js';
 import { readSecret } from '../secrets.js';
 import { syncMainBranches } from '../branch-sync.js';
+import { STATE_ROOT, isPaused } from '../pause.js';
 
 export const TOKEN_FILE = path.join(homedir(), '.tg_fs_harness_bot');
 export const BRANCH_SYNC_INTERVAL_MS = 60 * 60 * 1000;
@@ -45,9 +46,13 @@ export function cmdUp(opts = {}, deps = {}) {
     now = () => Date.now(),
     notify = async () => {},
     restartBackoffSeconds,
+    mentions = {},
+    stateRoot = STATE_ROOT,
+    isPausedImpl = isPaused,
   } = deps;
 
-  const restartDelay = makeRestartDelay(delaysFromSeconds(restartBackoffSeconds));
+  const delays = delaysFromSeconds(restartBackoffSeconds);
+  const restartDelay = makeRestartDelay(delays);
 
   if (!Array.isArray(branchRepos) || branchRepos.some((d) => typeof d !== 'string')) {
     throw new CliError('branchSync.repos в конфиге должен быть списком путей к репозиториям.', 1, 'config_invalid');
@@ -71,6 +76,22 @@ export function cmdUp(opts = {}, deps = {}) {
     commandList.push(['qa-bot']);
   } else {
     log('⚠️  fsh up: QA-бот пропущен — нет токена бота Mattermost (~/.mm_qa_growth_bot_key или FS_HARNESS_MATTERMOST_QA).');
+  }
+
+  // --dry-run: владелец перед отъездом смотрит, что соберётся. Список процессов берётся тот же,
+  // что и у настоящего запуска, иначе проверка врала бы.
+  if (opts.dryRun) {
+    const val = (v) => (v === undefined || v === '' ? 'не задано' : v);
+    const allowed = mentions.allowed ?? [];
+    log(`fsh up${opts.auto ? ' --auto' : ''} --dry-run: ничего не запускаю, показываю, что включится.`);
+    log(`Процессы: ${commandList.map((args) => args.join(' ')).join(', ')}`);
+    log(allowed.length
+      ? `Белый список (mentions.allowed, ${allowed.length}): ${allowed.join(', ')}`
+      : 'Белый список (mentions.allowed) пуст: правок кода и деплоя не попросит никто, бот только отвечает.');
+    log(`Лимиты: срочных фиксов в сутки ${val(mentions.maxFixesPerDay)}, опрос чата раз в ${val(mentions.intervalSeconds)} с, перезапуск упавшего через ${delays.map((ms) => ms / 1000).join(', ')} с`);
+    log(`Отпуск до ${val(mentions.onVacationUntil)}, на подхвате ${val(mentions.fallbackContact)}`);
+    log(`Стоп-файл ${path.join(stateRoot, 'PAUSE')}: ${isPausedImpl(stateRoot) ? 'поднят, пишущие действия не стартуют' : 'не поднят, пишущие действия разрешены'}`);
+    return { ok: true, dryRun: true };
   }
 
   const [node, script] = argv;
