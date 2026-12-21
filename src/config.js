@@ -122,6 +122,8 @@ export const DEFAULTS = {
   // enabled по умолчанию строго false: без явного включения ни одна задача не выполняется автоматически.
   automation: { enabled: false, autoStart: false, maxCostPerTask: 2.0, maxRetries: 3, maxSteps: 30 },
   // Слушатель упоминаний владельца в Mattermost (fsh mentions, fsh up --auto).
+  // enabled — выключатель слушателя: false, и `fsh mentions` руками не стартует; `fsh up --auto`
+  // поднимает его на время своих процессов через FS_HARNESS_AUTO.
   // allowed — логины MM, по чьей просьбе бот правит код и катит стенды; пустой список: не может
   // никто, режим остаётся только отвечающим. onVacationUntil и fallbackContact уходят в текст
   // отказа, maxFixesPerDay — потолок срочных фиксов в сутки.

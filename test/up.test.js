@@ -122,3 +122,14 @@ test('up: пустой branchSync.repos — синхронизации нет; �
   await done;
   assert.throws(() => cmdUp({}, { env: { FS_HARNESS_TELEGRAM: 't' }, branchRepos: '~/a', spawn: () => assert.fail() }), { code: 'config_invalid' });
 });
+
+// --- задача 15: mentions.enabled ---
+
+test('up --auto: дети получают FS_HARNESS_AUTO, без флага его нет', () => {
+  const auto = [];
+  cmdUp({ auto: true }, { env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null, spawn: fakeSpawn(auto), argv: ['node', 'fsh'], onSignal: () => {}, log: () => {} });
+  assert.ok(auto.every((c) => c.env.FS_HARNESS_AUTO === '1'));
+  const plain = [];
+  cmdUp({}, { env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null, spawn: fakeSpawn(plain), argv: ['node', 'fsh'], onSignal: () => {}, log: () => {} });
+  assert.ok(plain.every((c) => c.env.FS_HARNESS_AUTO === undefined));
+});

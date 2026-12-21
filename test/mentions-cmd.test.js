@@ -585,3 +585,27 @@ test('упавший Telegram на протухшем токене не роня
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// --- задача 15: mentions.enabled ---
+
+test('mentions.enabled: false — слушатель не стартует и в чат не ходит', async () => {
+  const { mm, calls } = mockMM([]);
+  const ctx = ctxWith(mm, { mentions: { enabled: false } });
+  await assert.rejects(
+    () => cmdMentions(ctx, [], {}, { stateRoot: tmp(), log: () => {}, env: {} }),
+    (err) => err.code === 'config_invalid' && /mentions\.enabled/.test(err.message),
+  );
+  assert.equal(calls.viewed.length, 0);
+});
+
+test('mentions.enabled: false, но процесс поднят из up --auto — слушатель работает', async () => {
+  const root = tmp();
+  try {
+    const { mm } = mockMM([]);
+    const ctx = ctxWith(mm, { mentions: { enabled: false } });
+    const res = await cmdMentions(ctx, [], {}, { stateRoot: root, log: () => {}, env: { FS_HARNESS_AUTO: '1' } });
+    assert.equal(res.handled, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

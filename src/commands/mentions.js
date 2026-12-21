@@ -26,6 +26,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   const cfg = ctx.cfg;
   const mentionsCfg = cfg.mentions ?? {};
   const {
+    env = process.env,
     mm = ctx.mm(),
     log = console.log,
     notify = ctx.notify ?? (async () => {}),
@@ -45,6 +46,12 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     // Каждый пост — это вызов агента, и без потолка чужой флуд крутил бы его без конца.
     limit = 10,
   } = deps;
+
+  // Выключатель слушателя. fsh up --auto поднимает его на время своих процессов (FS_HARNESS_AUTO),
+  // поэтому автономный режим от этого флага не зависит.
+  if (!mentionsCfg.enabled && env.FS_HARNESS_AUTO !== '1') {
+    throw new CliError('Слушатель выключен: mentions.enabled в конфиге false. Включи его или подними режим целиком - `fsh up --auto`.', 1, 'config_invalid');
+  }
 
   const projectDir = opts.projectDir || expandHome(cfg.projectDir || process.cwd());
   const me = await mm.me();

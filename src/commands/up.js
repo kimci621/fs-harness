@@ -66,7 +66,9 @@ export function cmdUp(opts = {}, deps = {}) {
     token = readFileSync(tokenFile, 'utf8').trim();
   }
 
-  const childEnv = { ...env, FS_HARNESS_TELEGRAM: token };
+  // FS_HARNESS_AUTO поднимает слушатель упоминаний поверх mentions.enabled: false — ровно на время
+  // этих процессов, конфиг на диске не меняется.
+  const childEnv = { ...env, FS_HARNESS_TELEGRAM: token, ...(opts.auto ? { FS_HARNESS_AUTO: '1' } : {}) };
 
   // QA-бот живёт в Mattermost и сам читает свой токен; здесь только решаем, поднимать ли его.
   const commandList = opts.auto
