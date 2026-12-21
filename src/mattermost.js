@@ -123,6 +123,12 @@ export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleep
     // Посты, созданные или изменённые после since (мс): order — id, posts — посты по id.
     postsSince: (channelId, since) => api(`/channels/${channelId}/posts?since=${since}`),
 
+    // Членства в каналах одной команды: нужен mention_count — сколько упоминаний не прочитано.
+    channelMembers: (teamId) => api(`/users/me/teams/${teamId}/channels/members`),
+
+    // Отметить канал прочитанным: обнуляет mention_count, иначе канал всплывает в каждом цикле.
+    viewChannel: (channelId) => api('/channels/members/me/view', { method: 'POST', body: { channel_id: channelId } }),
+
     usersByUsernames: (names) => api('/users/usernames', { method: 'POST', body: names }),
 
     // Личка двух пользователей: создаётся при первом вызове, дальше та же.
