@@ -19,6 +19,19 @@ export function isSignificant({ changedLines = 0, newFiles = 0, minChangedLines 
 // merge целевой ветки приносит чужое вторым родителем и в счёт не идёт.
 const OWN_COMMITS = ['--first-parent', '--no-merges', '--format='];
 
+// Тот же счёт, но по готовому тексту диффа: у conflict работа агента лежит внутри мерж-коммита,
+// и журналом коммитов её не достать — дифф решения уже посчитан (resolutionScope).
+export function diffStat(diff) {
+  let changedLines = 0;
+  let newFiles = 0;
+  for (const line of String(diff ?? '').split('\n')) {
+    if (line.startsWith('new file mode')) newFiles += 1;
+    // Заголовки ---/+++ — это имена файлов, а не изменённые строки.
+    else if ((line.startsWith('+') && !line.startsWith('+++')) || (line.startsWith('-') && !line.startsWith('---'))) changedLines += 1;
+  }
+  return { changedLines, newFiles };
+}
+
 // Падение git наружу громкое: тихий ноль здесь молча пропустил бы кросс-ревью.
 export function ownDiffStat(git, { base, head = 'HEAD', cwd } = {}) {
   const range = `${base}..${head}`;
@@ -104,10 +117,12 @@ export function dirtyFingerprint(git, dir) {
 // checks и судью, поэтому он идёт до них, а свои изменения мы коммитим сами (скилл не коммитит).
 // Падение git или самого скилла пуш не блокирует, но и тихо не проходит: причина уходит
 // в факты, в тред и в вердикт судьи.
-export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview }) {
+// statOf — чем мерить свою работу рана. Дефолт (journal своих коммитов) верен для threads и
+// urgent-fix; conflict передаёт свой: его решение живёт внутри мерж-коммита.
+export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview, statOf }) {
   let stat;
   try {
-    stat = ownDiffStat(ws.git, { base: ws.base, cwd: ws.dir });
+    stat = statOf ? statOf() : ownDiffStat(ws.git, { base: ws.base, cwd: ws.dir });
   } catch (err) {
     say(`⚠ Кросс-ревью не прогнано: ${err.message}`);
     return { ran: false, skipped: err.message };

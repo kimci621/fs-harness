@@ -262,3 +262,104 @@ test('resolve-all: crossReview доезжает до опций действия
     rmSync(locks, { recursive: true, force: true });
   }
 });
+
+// --- порог conflict считается по решению, а не по мержу ------------------------------------
+
+const { diffStat } = await import('../src/cross-review.js');
+
+const gitIn = (dir) => (args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e.st', ...args], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+// Ветка src и ветка main разошлись в одном файле: merge даёт конфликт, агент его решает.
+function repoWithResolvedConflict() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cross-review-merge-'));
+  const git = gitIn(dir);
+  git(['init', '-q', '-b', 'main']);
+  writeFileSync(path.join(dir, 'f.txt'), 'база\n');
+  git(['add', 'f.txt']);
+  git(['commit', '-qm', 'база']);
+  git(['checkout', '-qb', 'src']);
+  writeFileSync(path.join(dir, 'f.txt'), 'src\n'.repeat(50));
+  git(['commit', '-qam', 'работа в ветке']);
+  git(['checkout', '-q', 'main']);
+  writeFileSync(path.join(dir, 'f.txt'), 'tgt\n'.repeat(50));
+  git(['commit', '-qam', 'работа в target']);
+  git(['checkout', '-q', 'src']);
+  const base = git(['rev-parse', 'HEAD']).trim();
+  try { git(['merge', 'main']); } catch {} // конфликт — это ответ, а не сбой
+  writeFileSync(path.join(dir, 'f.txt'), 'решено\n'.repeat(60));
+  git(['add', 'f.txt']);
+  git(['commit', '-qm', 'merge: решил конфликт']);
+  git(['update-ref', 'refs/remotes/origin/main', git(['rev-parse', 'main']).trim()]);
+  return { dir, base };
+}
+
+// Конфликта нет: ветка просто обновлена от target, своих правок агент не вносил.
+function repoWithCleanSync() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cross-review-sync-'));
+  const git = gitIn(dir);
+  git(['init', '-q', '-b', 'main']);
+  writeFileSync(path.join(dir, 'f.txt'), 'база\n');
+  git(['add', 'f.txt']);
+  git(['commit', '-qm', 'база']);
+  git(['checkout', '-qb', 'src']);
+  writeFileSync(path.join(dir, 'mine.txt'), 'моё\n');
+  git(['add', 'mine.txt']);
+  git(['commit', '-qm', 'своё']);
+  git(['checkout', '-q', 'main']);
+  writeFileSync(path.join(dir, 'f.txt'), 'tgt\n'.repeat(80));
+  git(['commit', '-qam', 'много работы в target']);
+  git(['checkout', '-q', 'src']);
+  const base = git(['rev-parse', 'HEAD']).trim();
+  git(['merge', '--no-ff', '-m', 'merge target', 'main']);
+  git(['update-ref', 'refs/remotes/origin/main', git(['rev-parse', 'main']).trim()]);
+  return { dir, base };
+}
+
+test('diffStat: считает строки диффа и новые файлы, заголовки ---/+++ не в счёт', () => {
+  const diff = [
+    'diff --git a/a.txt b/a.txt', '--- a/a.txt', '+++ b/a.txt', '@@ -1 +1,2 @@', '-было', '+стало', '+ещё',
+    'diff --git a/b.txt b/b.txt', 'new file mode 100644', '--- /dev/null', '+++ b/b.txt', '@@ -0,0 +1 @@', '+новый',
+  ].join('\n');
+  assert.deepEqual(diffStat(diff), { changedLines: 4, newFiles: 1 });
+  assert.deepEqual(diffStat(''), { changedLines: 0, newFiles: 0 });
+  assert.deepEqual(diffStat(undefined), { changedLines: 0, newFiles: 0 });
+});
+
+test('conflict: решение внутри мерж-коммита проходит порог — кросс-ревью видит самый рискованный код', async () => {
+  const repo = repoWithResolvedConflict();
+  try {
+    let called = false;
+    const facts = await conflict.verify(conflictCtx(repo, {
+      crossReview: true,
+      runCrossReview: async () => {
+        called = true;
+        writeFileSync(path.join(repo.dir, 'f.txt'), 'правка ревьюера\n');
+        return { ok: true, output: '' };
+      },
+    }));
+    assert.equal(called, true, 'решение конфликта обязано пройти кросс-ревью');
+    assert.deepEqual(facts.cross_review, { ran: true, skipped: null });
+    assert.match(facts.diff, /правка ревьюера/, 'дифф решения снят заново, судья видит правку скилла');
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('conflict: чистая синхронизация кросс-ревью не поднимает — своего кода в ней нет', async () => {
+  const repo = repoWithCleanSync();
+  try {
+    let called = false;
+    const x = {
+      ws: wsOf(repo),
+      pre: { conflictFiles: [], sync: true, workspace: { baseRef: 'main' } },
+      opts: { cfg: cfgOf(), crossReview: true, runCrossReview: async () => { called = true; return { ok: true }; } },
+      say: () => {},
+    };
+    const facts = await conflict.verify(x);
+    assert.equal(called, false, 'мерж чужих коммитов ревьюить нечего');
+    assert.deepEqual(facts.cross_review, { ran: false, skipped: null });
+    assert.equal(facts.pure_merge, true);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});

@@ -9,7 +9,7 @@ import { ACCEPTANCE_PATHSPECS } from '../judge/payload.js';
 import { runChecks, checksFact } from '../checks.js';
 import { makeGit, WORKTREE_ROOT, GIT_MAX_BUFFER } from '../workspace.js';
 import { CliError } from '../errors.js';
-import { crossReviewStep, runCrossReview } from '../cross-review.js';
+import { crossReviewStep, diffStat, runCrossReview } from '../cross-review.js';
 
 // Что показать судье: дифф решения, а не мержа. base..HEAD на мерж-коммите — это все
 // коммиты target (живой случай: 188 коммитов, 13 тысяч строк), решение в них тонет и
@@ -223,14 +223,21 @@ export const conflictAction = {
       if (Number(git(['rev-list', '--count', `${base}..HEAD`], dir)) === 0) {
         throw new CliError(`Агент не создал коммитов в worktree (${dir}). Проверь вручную: git -C ${dir} status.`, 1, 'agent_failed');
       }
+      let scope = resolutionScope(git, dir, base, pre.conflictFiles);
       // Кросс-ревью — шаг автономного режима (watch --auto-resolve из fsh up --auto), а не
       // поведение fsh conflict по умолчанию. Один раз на ран: доделка после судьи его не повторяет.
+      // Порог считаем по диффу решения, а не по журналу своих коммитов: решение конфликта лежит
+      // внутри мерж-коммита, и ownDiffStat его не видит. Чистая синхронизация даёт пустой дифф
+      // решения — её порог не пропускает, и это правильно: своего кода в ней нет.
       if (opts.crossReview && !pre.crossReview) {
-        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview });
+        pre.crossReview = await crossReviewStep({
+          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview, statOf: () => diffStat(scope.diff),
+        });
+        // Скилл мог дописать коммит — дифф решения и список файлов снимаем заново.
+        scope = resolutionScope(git, dir, base, pre.conflictFiles);
       }
-      // Коммиты и дифф считаем после кросс-ревью: его правки должны попасть к судье.
+      // Коммиты считаем после кросс-ревью: его правки должны попасть к судье.
       const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));
-      const scope = resolutionScope(git, dir, base, pre.conflictFiles);
       const purity = pre.sync ? mergePurity(git, dir, base, `origin/${pre.workspace.baseRef}`) : null;
       return {
         commits_ahead: commitsAhead,
