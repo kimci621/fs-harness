@@ -51,6 +51,9 @@ const mentionRe = (username) => new RegExp(`@${username.replace(/[.*+?^${}()|[\]
 
 // Новые упоминания владельца: прямые @логин, ответы в его тредах и всё, что пришло в личку.
 // Опрашиваются каналы с непрочитанными упоминаниями плюс все личные: в личке счётчик не нужен.
+// Счётчик здесь не гасится: канал виден циклу, только пока mention_count > 0, и обнулить его
+// можно лишь когда окно этого канала разобрано целиком. Решает это слушатель, поэтому вместе
+// с постами возвращается counted — каналы, попавшие в опрос по счётчику.
 export async function collectMentions(mm, { me, since = 0, handled = {}, limit = 50 } = {}) {
   const byMentionCount = new Set();
   for (const team of await mm.teams()) {
@@ -67,8 +70,6 @@ export async function collectMentions(mm, { me, since = 0, handled = {}, limit =
   for (const id of new Set([...byMentionCount, ...dms])) {
     const data = await mm.postsSince(id, since);
     window.push(...Object.values(data.posts));
-    // Гасим счётчик только там, где он был: иначе бот обнуляет непрочитанное во всех личках.
-    if (byMentionCount.has(id)) await mm.viewChannel(id);
   }
 
   // ponytail: корни своих тредов берём только из того же окна — ответ в старом треде,
@@ -79,7 +80,7 @@ export async function collectMentions(mm, { me, since = 0, handled = {}, limit =
     .filter((p) => p.user_id !== me.id && !p.type && !p.delete_at && p.create_at > since && !handled[p.id])
     .filter((p) => re.test(p.message ?? '') || dms.has(p.channel_id) || (p.root_id && myRoots.has(p.root_id)))
     .sort((a, b) => a.create_at - b.create_at);
-  return found.slice(-limit);
+  return { posts: found.slice(-limit), counted: [...byMentionCount] };
 }
 
 const KINDS = ['question', 'deploy', 'urgent-fix', 'fyi'];

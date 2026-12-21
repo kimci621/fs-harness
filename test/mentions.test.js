@@ -65,25 +65,26 @@ test('берёт посты с @логином и ответы в моих тр�
 
   const found = await collectMentions(mm, { me: ME, since: 500 });
 
-  assert.deepEqual(found.map((p) => p.id), ['p-mention', 'p-reply']);
+  assert.deepEqual(found.posts.map((p) => p.id), ['p-mention', 'p-reply']);
   assert.ok(calls.includes('posts c1'));
   assert.ok(!calls.includes('posts c2'));
-  // счётчик канала сбрасываем, иначе он всплывает в каждом цикле
-  assert.ok(calls.includes('view c1'));
+  // счётчик канала гасит слушатель, когда разберёт окно: здесь только называем кандидатов
+  assert.deepEqual(found.counted, ['c1']);
+  assert.ok(!calls.some((c) => c.startsWith('view')));
 });
 
 test('ответ в треде, чей корень вне окна, не берётся', async () => {
   const { mm } = mockMM({
     c1: { mentions: 1, posts: [post('p-reply', { root_id: 'p-mine-old', create_at: 1200 })] },
   });
-  assert.deepEqual(await collectMentions(mm, { me: ME, since: 500 }), []);
+  assert.deepEqual((await collectMentions(mm, { me: ME, since: 500 })).posts, []);
 });
 
 test('свои посты пропускает', async () => {
   const { mm } = mockMM({
     c1: { mentions: 1, posts: [post('p-self', { user_id: ME.id, message: 'сам себе @amir' })] },
   });
-  assert.deepEqual(await collectMentions(mm, { me: ME, since: 0 }), []);
+  assert.deepEqual((await collectMentions(mm, { me: ME, since: 0 })).posts, []);
 });
 
 test('системные, удалённые и старые посты пропускает', async () => {
@@ -97,7 +98,7 @@ test('системные, удалённые и старые посты проп
       ],
     },
   });
-  assert.deepEqual(await collectMentions(mm, { me: ME, since: 500 }), []);
+  assert.deepEqual((await collectMentions(mm, { me: ME, since: 500 })).posts, []);
 });
 
 test('пост из handled второй раз не возвращается', async () => {
@@ -105,9 +106,9 @@ test('пост из handled второй раз не возвращается', 
     c1: { mentions: 1, posts: [post('p-mention', { message: '@amir глянь' })] },
   });
   const opts = { me: ME, since: 500 };
-  assert.deepEqual((await collectMentions(mm, opts)).map((p) => p.id), ['p-mention']);
+  assert.deepEqual((await collectMentions(mm, opts)).posts.map((p) => p.id), ['p-mention']);
   const again = await collectMentions(mm, { ...opts, handled: { 'p-mention': 'question' } });
-  assert.deepEqual(again, []);
+  assert.deepEqual(again.posts, []);
 });
 
 test('в личке обращением считается любой чужой пост, счётчик канала не гасится', async () => {
@@ -126,9 +127,10 @@ test('в личке обращением считается любой чужо�
 
   const found = await collectMentions(mm, { me: ME, since: 500 });
 
-  assert.deepEqual(found.map((p) => p.id), ['p-dm']);
+  assert.deepEqual(found.posts.map((p) => p.id), ['p-dm']);
   assert.ok(calls.includes('posts dm1'));
-  // личка попала в опрос не из-за mention_count — непрочитанное в ней гасить нельзя
+  // личка попала в опрос не из-за mention_count — гасить в ней непрочитанное не за что
+  assert.deepEqual(found.counted, []);
   assert.ok(!calls.some((c) => c.startsWith('view')));
 });
 
@@ -144,7 +146,7 @@ test('limit режет самые старые, порядок по create_at', 
     },
   });
   const found = await collectMentions(mm, { me: ME, since: 500, limit: 2 });
-  assert.deepEqual(found.map((p) => p.id), ['p2', 'p3']);
+  assert.deepEqual(found.posts.map((p) => p.id), ['p2', 'p3']);
 });
 
 test('неожиданная форма ответа Mattermost роняет сбор, а не даёт пустое окно', async () => {

@@ -398,3 +398,98 @@ test('упавший срочный фикс не возвращает слот 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('счётчик канала гасится, только когда окно разобрано целиком', async () => {
+  const root = tmp();
+  try {
+    const posts = [post({ id: 'p1', create_at: 1000 }), post({ id: 'p2', create_at: 1100 })];
+    const deps = {
+      stateRoot: root,
+      log: () => {},
+      classify: async () => ({ kind: 'fyi', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'low' }),
+      now: () => 5000,
+    };
+
+    const cut = mockMM(posts);
+    await cmdMentions(ctxWith(cut.mm), [], {}, { ...deps, limit: 1 });
+    // хвост окна не разобран: гасить счётчик нельзя, иначе канал выпадет из опроса вместе с ним
+    assert.deepEqual(cut.calls.viewed, []);
+
+    const whole = mockMM(posts);
+    await cmdMentions(ctxWith(whole.mm), [], {}, { ...deps, stateRoot: tmp(), limit: 10 });
+    assert.deepEqual(whole.calls.viewed, ['c1']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('пост, пропущенный по паузе, не хоронит since: после resume разбираются оба', async () => {
+  const root = tmp();
+  try {
+    const { mm, calls } = mockMM(
+      [
+        post({ id: 'p1', create_at: 1000, message: '@amir выкати FD-1 на dev2' }),
+        post({ id: 'p2', create_at: 1100, message: '@amir а как это работает?' }),
+      ],
+      [{ username: 'oksana', id: 'u-other' }],
+    );
+    let deploys = 0;
+    const deps = {
+      stateRoot: root,
+      log: () => {},
+      classify: async (text) => (text.includes('выкати')
+        ? { kind: 'deploy', taskKey: null, branch: 'feature/FD-1', slot: 2, backend: false, urgency: 'low' }
+        : { kind: 'question', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'low' }),
+      agent: async () => ({ response: 'работает так' }),
+      deploy: async () => { deploys++; return { mr: 7, deploy: { web_url: 'https://dev2' } }; },
+      now: () => 5000,
+    };
+    const ctx = ctxWith(mm, { mentions: { allowed: ['oksana'] } });
+
+    pause(root);
+    await cmdMentions(ctx, [], {}, { ...deps, cycles: 2, sleepImpl: async () => {} });
+
+    // вопрос разобран, просьба на деплой — нет, и since не ушёл за неё
+    assert.equal(deploys, 0);
+    const state = loadState(root);
+    assert.equal(state.since, 500);
+    assert.equal(state.handled.p1, undefined);
+    assert.equal(state.handled.p2.action, 'question');
+    // про паузу говорим один раз на пост, а не каждый цикл
+    assert.equal(calls.posted.filter((c) => /на паузе/.test(c.message)).length, 1);
+
+    resume(root);
+    await cmdMentions(ctx, [], {}, deps);
+    assert.equal(deploys, 1);
+    // since дошёл до разобранной просьбы; более свежий вопрос второй раз не отвечается — он в handled
+    assert.equal(loadState(root).since, 1000);
+    assert.equal(calls.posted.filter((c) => c.message === 'работает так').length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('упавший ответ и упавший Telegram не роняют слушатель', async () => {
+  const root = tmp();
+  try {
+    const { mm } = mockMM([post({ message: '@amir почини' })], [{ username: 'oksana', id: 'u-other' }]);
+    mm.post = async () => { throw new Error('Mattermost 500'); };
+    const ctx = ctxWith(mm, {
+      mentions: { allowed: ['oksana'] },
+      notify: async () => { throw new Error('Telegram недоступен'); },
+    });
+
+    const res = await cmdMentions(ctx, [], {}, {
+      stateRoot: root,
+      log: () => {},
+      classify: async () => ({ kind: 'urgent-fix', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'high' }),
+      runFix: async () => { throw new Error('агент упал'); },
+      now: () => 5000,
+    });
+
+    assert.deepEqual([res.ok, res.handled], [true, 1]);
+    assert.equal(loadState(root).handled.p1.action, 'urgent-fix');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

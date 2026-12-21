@@ -60,13 +60,16 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   // Первый запуск не разгребает старую переписку: только то, что пришло после старта.
   if (!state.since) state.since = now();
   const save = () => saveState(stateRoot, state);
+  // Водораздел: since двигается только до последнего подряд разобранного поста. Пропустили один
+  // (пауза) — всё, что пришло позже него, в since не попадает и вернётся следующим циклом.
+  let barrier = false;
   const mark = (post, action) => {
     const prev = state.handled[post.id];
     // Начатый срочный фикс не разжалуем: ветка и worktree могли быть созданы, слот суток занят,
     // даже если дальше фикс упал. Время берём прежнее — лимит считается по дню постановки.
     const final = prev?.action === 'urgent-fix' ? 'urgent-fix' : action;
     state.handled[post.id] = { at: prev?.at ?? now(), action: final };
-    if (post.create_at > state.since) state.since = post.create_at;
+    if (!barrier && post.create_at > state.since) state.since = post.create_at;
     save();
   };
 
@@ -93,6 +96,26 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     }
   };
 
+  // Ответ и алерт по поводу сбоя — последнее усилие: если лёг и чат, и Telegram, слушатель
+  // всё равно обязан дожить до пометки поста, а не упасть на уведомлении об ошибке.
+  const tellAbout = async (post, text, alert) => {
+    try {
+      await reply(post, text);
+    } catch (err) {
+      log(`Пост ${post.id}: ответ не ушёл — ${err.message}`);
+    }
+    try {
+      await notify(alert);
+    } catch (err) {
+      log(`Telegram: алерт не ушёл — ${err.message}`);
+    }
+  };
+
+  // ponytail: отметка «про паузу этому посту уже сказал» живёт в памяти процесса — mentions.json
+  // хранит только since и handled, а помечать запаузенный пост обработанным нельзя. После
+  // перезапуска человек получит эту строку ещё раз. Апгрейд: третье поле в состоянии.
+  const toldAboutPause = new Set();
+
   log(`👀 Слушатель упоминаний @${me.username}: раз в ${Math.round(intervalMs / 1000)}с, каталог ${projectDir}`);
   log(`✍️ Правки и деплой по просьбе: ${names.length ? names.join(', ') : 'никому (mentions.allowed пуст)'}`);
 
@@ -112,11 +135,17 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       isPausedImpl(stateRoot);
 
       let posts;
+      let counted = [];
+      // Каналы, чьё окно разобрано не до конца: их счётчик упоминаний гасить нельзя, иначе
+      // канал пропадёт из опроса вместе с неразобранным хвостом.
+      const unfinished = new Set();
       try {
         // Потолок цикла режем сами и с головы окна: collectMentions отдаёт самые свежие, а since
         // двигается только по разобранным. Остаток не теряется — его доберёт следующий цикл.
         const found = await collect(mm, { me, since: state.since, handled: state.handled, limit: Number.MAX_SAFE_INTEGER });
-        posts = found.slice(0, limit);
+        posts = found.posts.slice(0, limit);
+        counted = found.counted;
+        for (const p of found.posts.slice(limit)) unfinished.add(p.channel_id);
       } catch (err) {
         if (!tokenDied(err)) throw err;
         log(`Mattermost: ${err.message}`);
@@ -126,30 +155,52 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       }
 
       for (const post of posts) {
-        if (stopped) break;
+        if (stopped) {
+          unfinished.add(post.channel_id);
+          continue;
+        }
         try {
           const intent = await classify(post.message ?? '', { runAgent: agent, cwd: projectDir });
           const res = await handle(post, intent, {
             cfg, mm, me, allowed, projectDir, enqueueFix, stateRoot, jira: ctx.jira, agent, deploy,
           });
           // Пришло при поднятом стоп-файле — значит не обработано: пометить его нельзя,
-          // иначе после resume просьба так и останется без ответа.
-          if (res.action === 'paused') continue;
+          // иначе после resume просьба так и останется без ответа. Автору говорим один раз.
+          if (res.action === 'paused') {
+            barrier = true;
+            unfinished.add(post.channel_id);
+            if (!toldAboutPause.has(post.id)) {
+              toldAboutPause.add(post.id);
+              await tellAbout(post, 'Сейчас на паузе. Вернусь к этому, как только снимут.', `fsh mentions: пост ${post.id} пришёл при поднятом PAUSE.`);
+            }
+            continue;
+          }
           mark(post, res.action);
         } catch (err) {
           if (err?.code === 'limit_reached') {
-            await reply(post, 'Сегодня уже взял максимум срочных правок. Беру в очередь, но руками быстрее.');
-            await notify(`fsh mentions: ${err.message} Пост ${post.id} поставлен в очередь.`);
+            await tellAbout(
+              post,
+              'Сегодня уже взял максимум срочных правок. Беру в очередь, но руками быстрее.',
+              `fsh mentions: ${err.message} Пост ${post.id} поставлен в очередь.`,
+            );
             mark(post, 'limit');
           } else {
             // Упоминание живого человека не исчезает молча: ответ в тред, алерт владельцу, лог.
             log(`Пост ${post.id}: ${err.message}`);
-            await reply(post, `Не смог разобраться с этим сам${contact ? `, напиши ${contact}` : ''}.`);
-            await notify(`fsh mentions: пост ${post.id} не обработан — ${err.message}`);
+            await tellAbout(
+              post,
+              `Не смог разобраться с этим сам${contact ? `, напиши ${contact}` : ''}.`,
+              `fsh mentions: пост ${post.id} не обработан — ${err.message}`,
+            );
             mark(post, 'failed');
           }
         }
         handledCount++;
+      }
+
+      // Счётчик упоминаний гасим сами и только там, где разобрали всё окно канала.
+      for (const id of counted) {
+        if (!unfinished.has(id)) await mm.viewChannel(id);
       }
 
       if (!stopped && cycle < cycles) await sleepImpl(intervalMs);
