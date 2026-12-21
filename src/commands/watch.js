@@ -32,7 +32,7 @@ export function retryDelayMs(res, iid) {
 
 // fsh watch — один опрос моих MR: новые треды ко мне, появившийся конфликт, отставание через порог.
 // Только уведомляет: одно сообщение на MR с кнопкой resolve-all для fsh bot. Очередь и воркер не трогает.
-export async function cmdWatch(ctx, { json, asObject, file, probe, stateRoot = BOT_STATE_ROOT, fetchImpl = fetch } = {}) {
+export async function cmdWatch(ctx, { json, asObject, file, probe, autoResolve, stateRoot = BOT_STATE_ROOT, fetchImpl = fetch } = {}) {
   const projectDir = expandHome(ctx.cfg?.projectDir || '');
   const gitOk = Boolean(projectDir) && existsSync(path.join(projectDir, '.git'));
   const usedProbe = probe ?? (gitOk ? gitProbe(projectDir) : null);
@@ -46,7 +46,7 @@ export async function cmdWatch(ctx, { json, asObject, file, probe, stateRoot = B
   const target = getTelegramTarget(ctx.cfg);
   // Кнопку жмёт fsh bot, а он без allowlist не стартует: без списка кнопка была бы мёртвой.
   // С autoResolve разбор запускает демон сам — кнопка лишняя.
-  const auto = Boolean(ctx.cfg?.watch?.autoResolve);
+  const auto = autoResolve === true || Boolean(ctx.cfg?.watch?.autoResolve);
   const withButton = !auto && (ctx.cfg?.telegram?.allowed_user_ids ?? []).length > 0;
   let notified = 0;
   for (const e of target ? events : []) {
@@ -258,7 +258,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         last.set(name, now());
         waitSec = Math.min(waitSec, intervalSec);
         try {
-          const r = await poll(makeCtx(cfg), { asObject: true });
+          const r = await poll(makeCtx(cfg), { asObject: true, autoResolve: forceResolve });
           log(`${stamp()} ${cfg.repo}: MR с событиями ${r.events.length}, отправлено ${r.notified}`);
           if (forceResolve || cfg.watch?.autoResolve) for (const e of r.events) autoResolve(cfg, e);
         } catch (err) {

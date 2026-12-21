@@ -152,3 +152,87 @@ test('без --auto падение одного гасит всех (повед�
   bot.emit('exit', 0, null);
   await assert.rejects(r.result, /процесс упал/);
 });
+
+// --- хвосты задачи 1 ---
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { cmdWatch } from '../src/commands/watch.js';
+
+const daemonCfg = (autoResolve) => ({
+  projects: { front: {} }, activeProject: '', repo: 'org/front',
+  watch: { enabled: true, intervalSeconds: 10, autoResolve },
+  judge: { roles: {}, profiles: {} }, telegram: {},
+});
+
+test('cmdWatch: форсированный autoResolve убирает кнопку resolve-all', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fs-up-auto-'));
+  const state = { mrs: [{ iid: 5, title: 'MR', source_branch: 'f', target_branch: 'dev', web_url: 'https://gl/5', user_notes_count: 1 }], discussions: {} };
+  const g = {
+    me: async () => ({ username: 'me' }),
+    listOpenMRs: async () => state.mrs,
+    listMRPipelines: async () => [],
+    getApprovals: async () => ({}),
+    getDiscussions: async (repo, iid) => state.discussions[iid] ?? [],
+  };
+  const ctx = { g, repo: 'a/b', cfg: { activeProject: 'front', telegram: { chat_id: '42', bot_token: 'tok', allowed_user_ids: [1] }, watch: { autoResolve: false } } };
+  const sent = [];
+  const fetchImpl = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) }; };
+  const base = { asObject: true, file: path.join(dir, 's.json'), stateRoot: path.join(dir, 'st'), fetchImpl, probe: () => ({ files: [], behind: 0 }) };
+  await cmdWatch(ctx, base);
+  const ask = async (extra) => {
+    state.discussions[5] = [...(state.discussions[5] ?? []), { id: `d${sent.length}`, notes: [{ resolvable: true, resolved: false, system: false, author: { username: 'rev' }, created_at: `t${sent.length}`, body: 'поправь' }] }];
+    await cmdWatch(ctx, { ...base, ...extra });
+    return sent.at(-1);
+  };
+  assert.ok((await ask({})).reply_markup, 'без форсирования кнопка есть');
+  const forced = await ask({ autoResolve: true });
+  assert.equal(forced.reply_markup, undefined);
+  assert.match(forced.text, /Разбираю сам/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('демон передаёт форсированный autoResolve в poll', async () => {
+  const seen = [];
+  await cmdWatchDaemon({ autoResolve: true }, {
+    env: {}, loadCfg: () => daemonCfg(false), makeCtx: (cfg) => ({ cfg, repo: cfg.repo }),
+    poll: async (ctx, o) => { seen.push(o.autoResolve); return { events: [], notified: 0 }; },
+    resolveAllImpl: async () => ({ ok: true, mrs: [] }), sayImpl: async () => {}, runWaitsImpl: async () => {},
+    sleep: async () => {}, now: () => 0, cycles: 1, log: () => {},
+  });
+  assert.deepEqual(seen, [true]);
+});
+
+test('повтор после сбоя перечитывает конфиг: выключенный autoResolve отменяет его', async () => {
+  const run = async (freshAuto) => {
+    const timers = [];
+    const resolved = [];
+    const logs = [];
+    let phase = 0;
+    await cmdWatchDaemon({}, {
+      env: {},
+      loadCfg: () => daemonCfg(phase === 0 ? true : freshAuto),
+      makeCtx: (cfg) => ({ cfg, repo: cfg.repo }),
+      poll: async () => ({ events: [{ iid: 7 }], notified: 1 }),
+      resolveAllImpl: async (ctx, o) => {
+        resolved.push(o.only[0]);
+        return { ok: false, mrs: [{ iid: 7, sync: { status: 'locked' }, threads: { status: 'ok' }, mm: { status: 'skipped' } }] };
+      },
+      sayImpl: async () => {}, runWaitsImpl: async () => {},
+      schedule: (fn) => { timers.push(fn); return () => {}; },
+      sleep: async () => {}, now: () => 0, cycles: 1, log: (m) => logs.push(m),
+    });
+    // Разбор идёт в фоновой цепочке: даём ей дойти до schedule.
+    for (let i = 0; i < 50 && !timers.length; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(timers.length, 1, 'повтор запланирован');
+    phase = 1;
+    timers[0]();
+    await new Promise((r) => setImmediate(r));
+    return { resolved, logs };
+  };
+  const off = await run(false);
+  assert.deepEqual(off.resolved, [7], 'второго разбора нет');
+  assert.ok(off.logs.some((m) => /повтор !7 отменён — autoResolve выключен/.test(m)));
+  const on = await run(true);
+  assert.deepEqual(on.resolved, [7, 7], 'при включённом повтор идёт');
+});
