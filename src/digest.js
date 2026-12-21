@@ -54,6 +54,9 @@ function headline(total, paused, waiting) {
 
 export function buildDigest(state, { from, to, paused = false, tokenDead = false, waiting = 0 } = {}) {
   const counts = { replied: 0, deployed: 0, fixed: 0, failed: 0, quiet: 0, other: 0 };
+  // Фиксы, у которых кросс-ревью не прогналось: счёт и причины (одинаковые не повторяем).
+  let noReview = 0;
+  const reasons = new Set();
   let total = 0;
   for (const entry of Object.values(state.handled ?? {})) {
     // Записи приходят с диска: порченую пропускаем, но дайджест из-за неё не теряем.
@@ -62,6 +65,10 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
     // Начатый и упавший фикс помечен failed: в «поправил» он не идёт, иначе дайджест врёт.
     counts[entry.failed ? 'failed' : (GROUPS[entry.action] ?? 'other')]++;
     total++;
+    if (entry.fix?.crossReviewSkipped) {
+      noReview++;
+      reasons.add(entry.fix.crossReviewSkipped);
+    }
   }
 
   const lines = [`Дайджест ${stamp(from)} - ${stamp(to)}: ${headline(total, paused, waiting)}`];
@@ -73,5 +80,6 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
     for (const [key, label] of ALWAYS) lines.push(`${label}: ${counts[key]}`);
     for (const [key, label] of EXTRA) if (counts[key]) lines.push(`${label}: ${counts[key]}`);
   }
+  if (noReview) lines.push(`Кросс-ревью не прогнано: ${noReview} (${[...reasons].join('; ')}).`);
   return lines.join('\n');
 }

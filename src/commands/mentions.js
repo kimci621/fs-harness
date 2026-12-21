@@ -80,6 +80,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     // даже если дальше фикс упал. Время берём прежнее — лимит считается по дню постановки.
     const final = prev?.action === 'urgent-fix' ? 'urgent-fix' : action;
     const entry = { at: prev?.at ?? now(), action: final };
+    // Итог фикса дописан вторым шагом, а mark зовётся ещё раз после него: не затираем.
+    if (prev?.fix) entry.fix = prev.fix;
     // Слот суток за упавшим фиксом остаётся, но в дайджесте он честно идёт в «не вышло».
     if (final !== action && action === 'failed') entry.failed = true;
     state.handled[post.id] = entry;
@@ -102,7 +104,11 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     }
     if (typeof runFix !== 'function') throw new CliError('Срочный фикс не подключён: нет deps.runFix.', 1, 'config_invalid');
     mark(post, 'urgent-fix');
-    await runFix({ post, intent, cfg, projectDir });
+    const res = await runFix({ post, intent, cfg, projectDir });
+    // Второй шаг: что получилось. Порядок с mark не меняем — обрыв не должен давать
+    // лишнюю попытку сверх суточного лимита. Отсюда дайджест берёт MR и пропуск кросс-ревью.
+    state.handled[post.id].fix = { mr: res?.mr ?? null, crossReviewSkipped: res?.cross_review?.skipped ?? null };
+    save();
   };
 
   const contact = mentionsCfg.fallbackContact || '';

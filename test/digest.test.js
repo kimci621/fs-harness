@@ -116,6 +116,24 @@ test('порченые записи handled не роняют дайджест �
   assert.match(text, /Ответил: 1/);
 });
 
+test('дайджест говорит, у скольких фиксов не прогналось кросс-ревью, и почему', () => {
+  const state = {
+    since: 0,
+    handled: handled([
+      { at: FROM + 1000, action: 'urgent-fix', fix: { mr: null, crossReviewSkipped: 'таймаут 20 минут' } },
+      { at: FROM + 2000, action: 'urgent-fix', fix: { mr: null, crossReviewSkipped: 'нет opencode' } },
+      { at: FROM + 3000, action: 'urgent-fix', fix: { mr: null, crossReviewSkipped: null } },
+    ]),
+  };
+  const text = buildDigest(state, { from: FROM, to: TO });
+  assert.match(text, /Кросс-ревью не прогнано: 2 \(таймаут 20 минут; нет opencode\)/);
+});
+
+test('кросс-ревью прогналось у всех: строки про непрогнанное нет', () => {
+  const state = { since: 0, handled: handled([{ at: FROM + 1000, action: 'urgent-fix', fix: { mr: null, crossReviewSkipped: null } }]) };
+  assert.doesNotMatch(buildDigest(state, { from: FROM, to: TO }), /Кросс-ревью/);
+});
+
 test('в дайджесте нет тире и эмодзи-украшений', () => {
   const state = { since: 0, handled: handled([{ at: FROM + 1000, action: 'question' }]) };
   const text = buildDigest(state, { from: FROM, to: TO, paused: true, tokenDead: true });

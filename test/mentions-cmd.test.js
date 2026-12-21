@@ -197,6 +197,31 @@ test('под лимитом: фикс стартует и считается в 
   }
 });
 
+test('итог фикса ложится в состояние: MR и причина пропуска кросс-ревью', async () => {
+  const root = tmp();
+  try {
+    const NOW = Date.parse('2026-12-22T10:00:00Z');
+    const { mm } = mockMM([post({ message: '@amir сломалась оплата, почини' })], [{ username: 'oksana', id: 'u-other' }]);
+    await cmdMentions(ctxWith(mm, { mentions: { allowed: ['oksana'], maxFixesPerDay: 1 } }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      classify: async () => ({ kind: 'urgent-fix', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'high' }),
+      runFix: async () => ({
+        ok: true,
+        mr: { iid: 42, title: 'срочная правка', web_url: 'https://gl/mr/42' },
+        cross_review: { ran: false, skipped: 'таймаут 20 минут' },
+      }),
+      now: () => NOW,
+    });
+
+    const entry = loadState(root).handled.p1;
+    assert.equal(entry.action, 'urgent-fix');
+    assert.deepEqual(entry.fix, { mr: { iid: 42, title: 'срочная правка', web_url: 'https://gl/mr/42' }, crossReviewSkipped: 'таймаут 20 минут' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('сбой стоп-файла не глушится: цикл падает, посты не разбираются', async () => {
   const root = tmp();
   try {
