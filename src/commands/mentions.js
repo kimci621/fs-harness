@@ -61,7 +61,11 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   if (!state.since) state.since = now();
   const save = () => saveState(stateRoot, state);
   const mark = (post, action) => {
-    state.handled[post.id] = { at: now(), action };
+    const prev = state.handled[post.id];
+    // Начатый срочный фикс не разжалуем: ветка и worktree могли быть созданы, слот суток занят,
+    // даже если дальше фикс упал. Время берём прежнее — лимит считается по дню постановки.
+    const final = prev?.action === 'urgent-fix' ? 'urgent-fix' : action;
+    state.handled[post.id] = { at: prev?.at ?? now(), action: final };
     if (post.create_at > state.since) state.since = post.create_at;
     save();
   };
@@ -82,6 +86,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     await runFix({ post, intent, cfg, projectDir });
   };
 
+  const contact = mentionsCfg.fallbackContact || '';
   const reply = async (post, text) => {
     for (const chunk of splitMessage(text)) {
       await mm.post(post.channel_id, chunk, { rootId: post.root_id || post.id });
@@ -108,7 +113,10 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
 
       let posts;
       try {
-        posts = await collect(mm, { me, since: state.since, handled: state.handled, limit });
+        // Потолок цикла режем сами и с головы окна: collectMentions отдаёт самые свежие, а since
+        // двигается только по разобранным. Остаток не теряется — его доберёт следующий цикл.
+        const found = await collect(mm, { me, since: state.since, handled: state.handled, limit: Number.MAX_SAFE_INTEGER });
+        posts = found.slice(0, limit);
       } catch (err) {
         if (!tokenDied(err)) throw err;
         log(`Mattermost: ${err.message}`);
@@ -124,6 +132,9 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
           const res = await handle(post, intent, {
             cfg, mm, me, allowed, projectDir, enqueueFix, stateRoot, jira: ctx.jira, agent, deploy,
           });
+          // Пришло при поднятом стоп-файле — значит не обработано: пометить его нельзя,
+          // иначе после resume просьба так и останется без ответа.
+          if (res.action === 'paused') continue;
           mark(post, res.action);
         } catch (err) {
           if (err?.code === 'limit_reached') {
@@ -131,7 +142,10 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
             await notify(`fsh mentions: ${err.message} Пост ${post.id} поставлен в очередь.`);
             mark(post, 'limit');
           } else {
+            // Упоминание живого человека не исчезает молча: ответ в тред, алерт владельцу, лог.
             log(`Пост ${post.id}: ${err.message}`);
+            await reply(post, `Не смог разобраться с этим сам${contact ? `, напиши ${contact}` : ''}.`);
+            await notify(`fsh mentions: пост ${post.id} не обработан — ${err.message}`);
             mark(post, 'failed');
           }
         }

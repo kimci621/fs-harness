@@ -557,7 +557,14 @@ export const COMMANDS = [
     description: 'Упоминания владельца в Mattermost: вопрос — ответ агента по задаче, просьба выкатить или срочно починить — только от логинов из mentions.allowed, остальное — реакция; без --daemon один проход',
     example: 'fsh mentions --daemon',
     // Без MCP: слушатель отвечает в чат от имени человека, запускать его решает человек.
-    run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts)),
+    // notify собирается здесь, как у up: ctx.notify приходит только из MCP, а слушателя
+    // поднимает CLI — без этой строки алерты про протухший токен не доехали бы ни до кого.
+    run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts, {
+      notify: async (text) => {
+        const t = getTelegramTarget(ctx.cfg);
+        if (t) await postTelegram(t, text);
+      },
+    })),
   },
   {
     name: 'auto',

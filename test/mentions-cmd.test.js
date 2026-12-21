@@ -3,11 +3,21 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createMattermost } from '../src/mattermost.js';
 import { cmdMentions } from '../src/commands/mentions.js';
 import { loadState, saveState } from '../src/mentions.js';
+import { pause, resume } from '../src/pause.js';
 import { DEFAULTS, loadConfig } from '../src/config.js';
 
 const ME = { id: 'u-me', username: 'amir' };
+
+// Текст про протухшую сессию пишет сам mattermost.js: берём ошибку от источника, а не копией.
+// Перепишут формулировку — тест упадёт вместе с распознаванием 401 в слушателе.
+const tokenError = () => createMattermost({
+  baseUrl: 'https://mm.example',
+  token: 't',
+  fetchImpl: async () => ({ ok: false, status: 401, text: async () => '' }),
+}).me().then(() => { throw new Error('ожидалась ошибка 401'); }, (e) => e);
 
 // Чистый state означал бы «читаем только то, что пришло после старта», и посты тестов
 // оказались бы в прошлом: кладём since заведомо раньше них.
@@ -210,11 +220,8 @@ test('протухший токен: слушатель не падает, ал�
   const root = tmp();
   try {
     const { mm } = mockMM([post()]);
-    mm.teams = async () => {
-      const e = new Error('Mattermost отклонил токен (401). Сессия протухает при разлогине — получи новый: fsh mm login.');
-      e.code = 'api_failed';
-      throw e;
-    };
+    const err401 = await tokenError();
+    mm.teams = async () => { throw err401; };
     const alerts = [];
     const slept = [];
     const res = await cmdMentions(ctxWith(mm, { notify: async (t) => { alerts.push(t); } }), [], {}, {
@@ -290,6 +297,103 @@ test('раздел mentions переопределяется на проект',
     }));
     const cfg = loadConfig({}, { file });
     assert.deepEqual([cfg.mentions.intervalSeconds, cfg.mentions.maxFixesPerDay, cfg.mentions.enabled], [60, 1, false]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('постов больше потолка: остаток не теряется, второй цикл добирает его', async () => {
+  const root = tmp();
+  try {
+    const posts = Array.from({ length: 15 }, (_, i) => post({ id: `p${i}`, create_at: 1000 + i }));
+    const { mm, calls } = mockMM(posts);
+    const deps = {
+      stateRoot: root,
+      log: () => {},
+      limit: 10,
+      classify: async () => ({ kind: 'fyi', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'low' }),
+      now: () => 5000,
+    };
+    const first = await cmdMentions(ctxWith(mm), [], {}, deps);
+    const second = await cmdMentions(ctxWith(mm), [], {}, deps);
+
+    assert.deepEqual([first.handled, second.handled], [10, 5]);
+    assert.deepEqual(calls.reacted.map(([id]) => id), posts.map((p) => p.id));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('стоп-файл: просьба не помечается обработанной и выполняется после resume', async () => {
+  const root = tmp();
+  try {
+    const { mm } = mockMM([post({ message: '@amir выкати FD-1 на dev2' })], [{ username: 'oksana', id: 'u-other' }]);
+    let deploys = 0;
+    const deps = {
+      stateRoot: root,
+      log: () => {},
+      classify: async () => ({ kind: 'deploy', taskKey: null, branch: 'feature/FD-1', slot: 2, backend: false, urgency: 'low' }),
+      deploy: async () => { deploys++; return { mr: 7, deploy: { web_url: 'https://dev2' } }; },
+      now: () => 5000,
+    };
+    const ctx = ctxWith(mm, { mentions: { allowed: ['oksana'] } });
+
+    pause(root);
+    const paused = await cmdMentions(ctx, [], {}, deps);
+    assert.deepEqual([paused.handled, deploys], [0, 0]);
+    assert.equal(loadState(root).handled.p1, undefined);
+
+    resume(root);
+    const after = await cmdMentions(ctx, [], {}, deps);
+    assert.deepEqual([after.handled, deploys], [1, 1]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('пост не обработан: ответ в тред с контактом и алерт в Telegram', async () => {
+  const root = tmp();
+  try {
+    const { mm, calls } = mockMM([post({ message: '@amir сломалась оплата, почини' })], [{ username: 'oksana', id: 'u-other' }]);
+    const alerts = [];
+    await cmdMentions(ctxWith(mm, { mentions: { allowed: ['oksana'] }, notify: async (t) => { alerts.push(t); } }), [], {}, {
+      stateRoot: root,
+      log: () => {},
+      classify: async () => ({ kind: 'urgent-fix', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'high' }),
+      now: () => 5000,
+    });
+
+    // runFix не передан: срочный фикс не подключён — человеку всё равно отвечаем.
+    assert.equal(calls.posted.length, 1);
+    assert.match(calls.posted[0].message, /@emil\.latypov/);
+    assert.equal(calls.posted[0].rootId, 'p1');
+    assert.equal(alerts.length, 1);
+    assert.equal(loadState(root).handled.p1.action, 'failed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('упавший срочный фикс не возвращает слот суток', async () => {
+  const root = tmp();
+  try {
+    const NOW = Date.parse('2026-12-22T10:00:00Z');
+    const { mm, calls } = mockMM([post({ message: '@amir почини' })], [{ username: 'oksana', id: 'u-other' }]);
+    const ctx = ctxWith(mm, { mentions: { allowed: ['oksana'], maxFixesPerDay: 1 } });
+    const deps = {
+      stateRoot: root,
+      log: () => {},
+      classify: async () => ({ kind: 'urgent-fix', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'high' }),
+      runFix: async () => { throw new Error('ветка создана, агент упал'); },
+      now: () => NOW,
+    };
+    await cmdMentions(ctx, [], {}, deps);
+    assert.equal(loadState(root).handled.p1.action, 'urgent-fix');
+
+    const { mm: mm2, calls: calls2 } = mockMM([post({ id: 'p2', create_at: 2000, message: '@amir ещё почини' })], [{ username: 'oksana', id: 'u-other' }]);
+    await cmdMentions(ctxWith(mm2, { mentions: { allowed: ['oksana'], maxFixesPerDay: 1 } }), [], {}, deps);
+    assert.match(calls2.posted.at(-1).message, /руками быстрее/);
+    assert.equal(calls.posted.length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
