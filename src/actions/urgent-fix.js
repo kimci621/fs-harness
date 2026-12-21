@@ -12,8 +12,8 @@ import { CliError } from '../errors.js';
 
 // Срочная правка по упоминанию в Mattermost: агент чинит поломку, судья принимает,
 // fs-harness пушит и открывает MR, а в исходный тред уходит ответ со ссылками.
-// Действие запускает только слушатель упоминаний (fsh mentions): без поста чинить нечего,
-// поэтому в реестр команд оно не попадает и руками не вызывается.
+// Действие запускает только слушатель упоминаний (fsh mentions): без поста чинить нечего.
+// В реестре команд оно есть ради resume/retry и кнопок бота, руками не вызывается.
 export const EXEC_AGENT = 'cc';
 
 const TRANSLIT = {
@@ -148,6 +148,14 @@ export const urgentFixAction = {
     prompt: 'actions/urgent-fix',
     agent: { default: EXEC_AGENT, pickByJudge: false },
     judge: { gate: 'pre-push', role: 'acceptance', maxRevise: 2 },
+
+    mcpDescription: 'Срочную правку сам не запускает: её заводит только слушатель упоминаний (fsh mentions) по посту из Mattermost. Прямой вызов упрётся в проверку «нет поста или намерения» и ничего не сделает. Запись существует ради восстановления рана (fsh resume, fsh retry) и кнопок бота.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'не используется: действие запускается только слушателем упоминаний' },
+      },
+    },
 
     async precheck({ ctx, opts, say }) {
       const { post, intent } = opts;

@@ -11,7 +11,7 @@ import { threadsAction } from './actions/threads.js';
 import { reviewAction } from './actions/review.js';
 import { analyzeAction } from './actions/analyze.js';
 import { implementAction } from './actions/implement.js';
-import { makeRunFix } from './actions/urgent-fix.js';
+import { makeRunFix, urgentFixAction } from './actions/urgent-fix.js';
 import { runActionCLI } from './engine.js';
 import { cmdCommit } from './commands/commit.js';
 import { cmdDoctor } from './commands/doctor.js';
@@ -218,6 +218,7 @@ export const COMMANDS = [
   fromAction(reviewAction),
   fromAction(analyzeAction),
   fromAction(implementAction),
+  fromAction(urgentFixAction),
   {
     name: 'jira',
     usage: 'jira [mine|<KEY>|show <KEY>|search "<JQL>"|move <KEY> <статус>|sprint <KEY> <спринт|backlog>|comment <KEY> <текст>|--file|field <KEY> "<поле>" [значение] [--append]|parent <KEY> <EPIC>|attach <KEY> [файл...]|attach get <KEY> [имя]|create <ПРОЕКТ> <тип> <summary> [--parent --sprint --assignee --team --set "<поле>=<знач>"]|link <KEY> <тип> <KEY2>|delete <KEY>|board <ПРОЕКТ> [--jql "<условие>"]|history <KEY>]',
@@ -562,8 +563,8 @@ export const COMMANDS = [
     // notify собирается здесь, как у up: ctx.notify приходит только из MCP, а слушателя
     // поднимает CLI — без этой строки алерты про протухший токен не доехали бы ни до кого.
     // runFix — мост до действия urgent-fix: без него каждая срочная правка кончалась бы
-    // ошибкой и ответом «не смог». Руками urgent-fix не вызывается (нужен пост из чата),
-    // поэтому отдельной команды у него нет.
+    // ошибкой и ответом «не смог». Запись urgent-fix в COMMANDS есть ради resume/retry
+    // и кнопок бота, руками её не зовут (нужен пост из чата).
     run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts, {
       notify: async (text) => {
         const t = getTelegramTarget(ctx.cfg);

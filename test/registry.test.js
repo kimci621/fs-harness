@@ -111,6 +111,18 @@ const STUBS = {
     target: { key: 'FD-1', fields: { summary: 'Починить', status: { name: 'Open' }, description: 'текст' } },
     pre: { projectDir: '/tmp/p', comments: [], url: 'https://j.invalid/browse/FD-1', status: 'Open', branch: 'feature/FD-1', target: 'dev' },
   },
+  'urgent-fix': {
+    pre: {
+      projectDir: '/tmp/p',
+      target: 'dev',
+      branch: 'fix/FD-1-upal-grafik',
+      mr: MR,
+      taskKey: 'FD-1',
+      issueUrl: 'https://j.invalid/browse/FD-1',
+      post: { id: 'p1', channel_id: 'c1', root_id: 'p1', message: 'упал график' },
+      postUrl: 'https://mm.invalid/p1',
+    },
+  },
 };
 
 test('registry: у промпта действия есть шаблон, и он объявляет ровно те переменные, что даёт context', () => {
@@ -132,7 +144,9 @@ test('registry: у промпта действия есть шаблон, и о�
     });
     // Ровно те: лишняя переменная в шаблоне — prompt_var_missing в проде, лишняя в context — мусор.
     // plan движок добавляет сам (шаг планировщика), context его не отдаёт.
-    const expected = c.action.plan ? [...Object.keys(vars), 'plan'] : Object.keys(vars);
+    // voice точно так же подставляет renderTemplate по объявлению в шаблоне (src/prompts.js).
+    const injected = [c.action.plan && 'plan', tpl.meta.vars.includes('voice') && 'voice'].filter(Boolean);
+    const expected = [...Object.keys(vars), ...injected];
     assert.deepEqual(expected.sort(), [...tpl.meta.vars].sort(), `${c.action.prompt}: vars ↔ context`);
   }
 });
