@@ -67,7 +67,7 @@ test('restartDelayMs растёт и упирается в 5 минут', () => 
 });
 
 // Стенд: процессы-заглушки, ручные таймеры и часы.
-const rig = (opts) => {
+const rig = (opts, extra = {}) => {
   const procs = [];
   const timers = [];
   const logs = [];
@@ -86,10 +86,25 @@ const rig = (opts) => {
     clearTimer: (t) => { if (t) t.cleared = true; },
     now: () => clock,
     notify: async (m) => { notes.push(m); },
+    ...extra,
   });
   result.catch(() => {});
   return { procs, timers, logs, notes, result, tick: (ms) => { clock += ms; } };
 };
+
+test('в --auto паузы перезапуска берутся из конфига', () => {
+  const r = rig({ auto: true }, { restartBackoffSeconds: [1, 2] });
+  r.procs.at(-1).emit('exit', 1, null);
+  assert.equal(r.timers.at(-1).ms, 1000);
+  r.timers.at(-1).fn();
+  r.procs.at(-1).emit('exit', 1, null);
+  assert.equal(r.timers.at(-1).ms, 2000);
+});
+
+test('порченый restartBackoffSeconds в конфиге — ошибка конфигурации, а не тихий дефолт', () => {
+  assert.throws(() => rig({ auto: true }, { restartBackoffSeconds: [30, 'минута'] }), { code: 'config_invalid' });
+  assert.throws(() => rig({ auto: true }, { restartBackoffSeconds: [] }), { code: 'config_invalid' });
+});
 
 test('в --auto упавший процесс поднимается, остальные живут', () => {
   const r = rig({ auto: true });

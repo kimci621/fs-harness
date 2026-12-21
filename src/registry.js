@@ -541,6 +541,7 @@ export const COMMANDS = [
     example: 'fsh up',
     run: (ctx, args, opts) => cmdUp(opts, {
       branchRepos: ctx.cfg.branchSync.repos,
+      restartBackoffSeconds: ctx.cfg.mentions?.restartBackoffSeconds,
       notify: async (text) => {
         const t = getTelegramTarget(ctx.cfg);
         if (t) await postTelegram(t, text);

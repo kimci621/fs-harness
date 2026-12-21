@@ -16,7 +16,18 @@ const STABLE_RUN_MS = 10 * 60 * 1000;
 const ALERT_ATTEMPT = 5;
 
 // Пауза перед перезапуском: растёт и упирается в последнюю ступень.
-export const restartDelayMs = (attempt) => RESTART_DELAYS_MS[Math.min(attempt, RESTART_DELAYS_MS.length - 1)];
+export const makeRestartDelay = (delays) => (attempt) => delays[Math.min(attempt, delays.length - 1)];
+export const restartDelayMs = makeRestartDelay(RESTART_DELAYS_MS);
+
+// Ступени из конфига (mentions.restartBackoffSeconds). Константа — дефолт ровно для случая,
+// когда конфига нет; список есть, но порченый — это ошибка конфигурации, а не повод молча взять свой.
+const delaysFromSeconds = (seconds) => {
+  if (seconds === undefined) return RESTART_DELAYS_MS;
+  if (!Array.isArray(seconds) || !seconds.length || seconds.some((s) => !Number.isFinite(s) || s <= 0)) {
+    throw new CliError('mentions.restartBackoffSeconds в конфиге должен быть непустым списком положительных чисел (секунды).', 1, 'config_invalid');
+  }
+  return seconds.map((s) => s * 1000);
+};
 
 export function cmdUp(opts = {}, deps = {}) {
   const {
@@ -33,7 +44,10 @@ export function cmdUp(opts = {}, deps = {}) {
     clearTimer = clearTimeout,
     now = () => Date.now(),
     notify = async () => {},
+    restartBackoffSeconds,
   } = deps;
+
+  const restartDelay = makeRestartDelay(delaysFromSeconds(restartBackoffSeconds));
 
   if (!Array.isArray(branchRepos) || branchRepos.some((d) => typeof d !== 'string')) {
     throw new CliError('branchSync.repos в конфиге должен быть списком путей к репозиториям.', 1, 'config_invalid');
@@ -111,7 +125,7 @@ export function cmdUp(opts = {}, deps = {}) {
         const { name } = c;
         if (!stopping && opts.auto) {
           if (now() - c.startedAt >= STABLE_RUN_MS) c.attempt = 0;
-          const delay = restartDelayMs(c.attempt);
+          const delay = restartDelay(c.attempt);
           c.attempt++;
           const what = signal ?? `код ${code}`;
           log(`fsh up: ${name} завершился (${what}) — перезапуск через ${delay / 1000} с (попытка ${c.attempt}).`);
