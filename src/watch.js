@@ -90,14 +90,22 @@ export async function pollOnce({ ctx, probe = null, file = stateFile(ctx.repo), 
 
 // Демон работает и ночью, а на залоченном экране `security` ключей не отдаёт: секреты обязаны
 // читаться из env, иначе он будет молча падать до утра. Возвращает то, чего в env не хватает.
-export function daemonSecretIssues(cfg = {}, env = process.env) {
+export function daemonSecretIssues(cfg = {}, env = process.env, { auto = false } = {}) {
   const needed = [];
   const tg = cfg.telegram ?? {};
   // Токен в конфиге keychain не трогает — тогда и требовать его из env незачем.
   if ((tg.chat_id || env.TELEGRAM_CHAT_ID) && !tg.bot_token) {
-    needed.push({ name: 'telegram', why: tg.approvals ? 'бот и уведомления' : 'уведомления watcher' });
+    needed.push({ name: 'telegram', why: tg.approvals ? 'бот и уведомления' : 'уведомления watcher', vars: envNames('telegram') });
+  }
+  // В автономном режиме демон работает на залоченном экране: keychain там не отдаёт ничего,
+  // поэтому рабочие токены обязаны лежать в env.
+  if (auto) {
+    if (cfg.mattermost?.baseUrl) needed.push({ name: 'mattermost', why: 'чтение упоминаний и ответы', vars: envNames('mattermost') });
+    if (cfg.jira?.baseUrl) needed.push({ name: 'jira', why: 'статусы задач', vars: envNames('jira') });
+    // glab свои FS_HARNESS_* не знает: ему нужен GITLAB_TOKEN.
+    needed.push({ name: 'gitlab', why: 'MR и пуши через glab', vars: ['GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN'] });
   }
   return needed
-    .filter(({ name }) => !envNames(name).some((n) => env[n]))
-    .map((n) => ({ ...n, envName: envNames(n.name)[0] }));
+    .filter(({ vars }) => !vars.some((n) => env[n]))
+    .map(({ name, why, vars }) => ({ name, why, envName: vars[0] }));
 }

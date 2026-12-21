@@ -8,12 +8,13 @@ import { createMattermost } from '../mattermost.js';
 import { loadConfig, CONFIG_PATH, expandHome } from '../config.js';
 import { readSecret, addCommand } from '../secrets.js';
 import { daemonSecretIssues } from '../watch.js';
+import { isPaused } from '../pause.js';
 import { cmdInit } from './init.js';
 
 // fsh doctor — самодиагностика окружения: программы, конфиг, API, git, судья.
 // Критично то, без чего fsh не работает вообще. Опциональное пишет, что из-за него недоступно.
 // asObject — вернуть {ok, checks} без печати (MCP-режим).
-export async function cmdDoctor({ repo, host, projectDir, json, asObject, commands, daemon } = {}) {
+export async function cmdDoctor({ repo, host, projectDir, json, asObject, commands, daemon, auto } = {}) {
   const checks = [];
   const add = (name, ok, detail, critical = false) => checks.push({ name, ok: Boolean(ok), critical, detail: detail ?? (ok ? 'ok' : '') });
 
@@ -183,6 +184,19 @@ export async function cmdDoctor({ repo, host, projectDir, json, asObject, comman
     add('демон: секреты', issues.length === 0, issues.length ? `нет в env: ${issues.map((i) => `${i.envName} (${i.why})`).join(', ')}` : 'всё нужное читается из env', true);
   }
 
+  // --auto: проверка перед отъездом. Всё, из-за чего автономный режим молча встанет,
+  // пока хозяина нет: секреты мимо keychain, сон машины, поднятая пауза, настройки упоминаний.
+  if (auto && cfg) {
+    const projectCfgs = Object.keys(cfg.projects ?? {}).map((name) => loadConfig(process.env, { project: name }));
+    for (const c of autoReadiness({
+      cfg,
+      projectCfgs,
+      env: process.env,
+      paused: isPaused(),
+      pmsetOut: tryExec('pmset', ['-g']),
+    })) checks.push(c);
+  }
+
   const ok = checks.every((c) => !c.critical || c.ok);
   if (asObject) return { ok, checks };
 
@@ -202,6 +216,54 @@ export async function cmdDoctor({ repo, host, projectDir, json, asObject, comman
     console.log('\nВсё в порядке, fsh готов к работе.');
   }
   return ok ? 0 : 1;
+}
+
+// Готовность к автономной неделе. Чистая функция: всё, что надо спросить у системы
+// (pmset, стоп-файл, env), приходит аргументами — так это проверяемо тестом.
+export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pmsetOut = null, now = new Date() }) {
+  const checks = [];
+  const add = (name, ok, detail, critical = false) => checks.push({ name, ok, critical, detail });
+
+  const issues = [];
+  for (const c of [cfg, ...projectCfgs]) {
+    for (const i of daemonSecretIssues(c, env, { auto: true })) {
+      if (!issues.some((x) => x.envName === i.envName)) issues.push(i);
+    }
+  }
+  add('авто: секреты', issues.length === 0,
+    issues.length
+      ? `нет в env: ${issues.map((i) => `${i.envName} (${i.why})`).join(', ')}. На залоченном экране keychain молчит — экспортируй их перед fsh up --auto`
+      : 'Mattermost, Jira, GitLab и Telegram читаются из env',
+    true);
+
+  // pmset есть только на macOS и может быть недоступен: это «не проверено», а не провал.
+  const sleepMinutes = /^\s*sleep\s+(\d+)/m.exec(pmsetOut ?? '')?.[1];
+  if (sleepMinutes === undefined) add('авто: сон', false, 'не проверено: pmset ничего не сказал про sleep (не macOS?)');
+  else if (sleepMinutes === '0') add('авто: сон', true, 'машина не засыпает (pmset sleep 0)');
+  else add('авто: сон', false, `уснёт через ${sleepMinutes} мин простоя — бот встанет. Держи сеанс: caffeinate -s`);
+
+  add('авто: пауза', !paused, paused
+    ? 'поднят стоп-файл PAUSE — автономный режим не сделает ничего. Снять: fsh auto resume'
+    : 'стоп-файла нет', true);
+
+  const m = cfg.mentions ?? {};
+  const allowed = (m.allowed ?? []).filter(Boolean);
+  add('авто: белый список', allowed.length > 0, allowed.length
+    ? `mentions.allowed: ${allowed.length} логинов`
+    : 'mentions.allowed пуст — просьбы править код бот отклонит всем');
+
+  add('авто: контакт', Boolean(m.fallbackContact), m.fallbackContact
+    ? `mentions.fallbackContact: ${m.fallbackContact}`
+    : 'mentions.fallbackContact не задан — в отказе некого звать вместо себя');
+
+  const today = now.toISOString().slice(0, 10);
+  add('авто: отпуск', Boolean(m.onVacationUntil) && m.onVacationUntil >= today, m.onVacationUntil
+    ? (m.onVacationUntil >= today
+      ? `mentions.onVacationUntil: ${m.onVacationUntil}`
+      : `mentions.onVacationUntil: ${m.onVacationUntil} уже прошёл — отказы будут врать про даты`)
+    : 'mentions.onVacationUntil не задан — в отказе не будет даты возвращения');
+
+  return checks;
 }
 
 function tryExec(bin, args) {

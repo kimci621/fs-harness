@@ -347,15 +347,16 @@ export const COMMANDS = [
   },
   {
     name: 'doctor',
-    usage: 'doctor',
-    description: 'Самодиагностика: glab, конфиг, API, git, агенты',
-    example: 'fsh doctor',
+    usage: 'doctor [--daemon] [--auto]',
+    description: 'Самодиагностика: glab, конфиг, API, git, агенты; --auto — проверка перед отъездом',
+    example: 'fsh doctor --auto',
     run: (ctx, args, opts) => cmdDoctor({
       repo: opts.repo || ctx.cfg.repo,
       host: opts.host || ctx.cfg.host,
       projectDir: opts.projectDir || ctx.cfg.projectDir,
       json: opts.json,
       daemon: opts.daemon,
+      auto: opts.auto,
       commands: COMMANDS,
     }),
     mcp: {
