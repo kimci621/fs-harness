@@ -556,7 +556,10 @@ export const COMMANDS = [
     description: 'Сквозной автомат жизненного цикла задачи: от Jira до MR, CI и тредов',
     example: 'fsh auto FD-7647',
     // Без MCP: запуск и остановка автомата — решение человека.
-    run: (ctx, args, opts) => withProject(ctx, () => cmdAuto(ctx, args, opts)),
+    // pause/resume без withProject: выключатель должен работать при любом конфиге.
+    run: (ctx, args, opts) => (['pause', 'resume'].includes(args[0])
+      ? cmdAuto(ctx, args, opts)
+      : withProject(ctx, () => cmdAuto(ctx, args, opts))),
   },
   {
     name: 'resolve-all',
