@@ -11,6 +11,7 @@ import { threadsAction } from './actions/threads.js';
 import { reviewAction } from './actions/review.js';
 import { analyzeAction } from './actions/analyze.js';
 import { implementAction } from './actions/implement.js';
+import { makeRunFix } from './actions/urgent-fix.js';
 import { runActionCLI } from './engine.js';
 import { cmdCommit } from './commands/commit.js';
 import { cmdDoctor } from './commands/doctor.js';
@@ -559,11 +560,15 @@ export const COMMANDS = [
     // Без MCP: слушатель отвечает в чат от имени человека, запускать его решает человек.
     // notify собирается здесь, как у up: ctx.notify приходит только из MCP, а слушателя
     // поднимает CLI — без этой строки алерты про протухший токен не доехали бы ни до кого.
+    // runFix — мост до действия urgent-fix: без него каждая срочная правка кончалась бы
+    // ошибкой и ответом «не смог». Руками urgent-fix не вызывается (нужен пост из чата),
+    // поэтому отдельной команды у него нет.
     run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts, {
       notify: async (text) => {
         const t = getTelegramTarget(ctx.cfg);
         if (t) await postTelegram(t, text);
       },
+      runFix: makeRunFix(ctx, opts),
     })),
   },
   {

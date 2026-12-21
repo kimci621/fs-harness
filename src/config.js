@@ -115,6 +115,9 @@ export const DEFAULTS = {
   },
   // Починка CI: сколько раз ci-fix возьмётся за один и тот же MR, прежде чем отдать его человеку.
   ci: { maxRetries: 2 },
+  // Кросс-ревью (скилл my-review) перед пушем: порог, ниже которого правка его не ждёт.
+  // Новый файл запускает его при любом размере — это решает сам src/cross-review.js.
+  review: { minChangedLines: 30 },
   // Автоматизация сквозного цикла задачи (fsh auto / watch daemon --auto-execute).
   // enabled по умолчанию строго false: без явного включения ни одна задача не выполняется автоматически.
   automation: { enabled: false, autoStart: false, maxCostPerTask: 2.0, maxRetries: 3, maxSteps: 30 },
@@ -337,6 +340,7 @@ export function loadConfig(env = process.env, { project, file, cwd } = {}) {
     watch: { ...DEFAULTS.watch, ...(v2.watch || {}), ...(p.watch || {}) },
     branchSync: { ...DEFAULTS.branchSync, ...(v2.branchSync || {}) },
     ci: { ...DEFAULTS.ci, ...(v2.ci || {}), ...(p.ci || {}) },
+    review: { ...DEFAULTS.review, ...(v2.review || {}), ...(p.review || {}) },
     automation: { ...DEFAULTS.automation, ...(v2.automation || {}), ...(p.automation || {}) },
     mentions: { ...DEFAULTS.mentions, ...(v2.mentions || {}), ...(p.mentions || {}) },
     taskFlow: { ...DEFAULTS.taskFlow, ...(v2.taskFlow || {}), ...(p.taskFlow || {}) },
