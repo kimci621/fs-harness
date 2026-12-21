@@ -46,6 +46,9 @@ const base = {
   now: new Date('2026-12-21T10:00:00Z'),
 };
 const pick = (checks, name) => checks.find((c) => c.name === name);
+// Дата считается местной, поэтому ожидания в тестах тоже местные и привязаны к base.now.
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const shiftDays = (d, n) => new Date(d.getTime() + n * 24 * 3600 * 1000);
 
 test('готовность к отъезду: всё настроено — ни одной претензии', () => {
   const checks = autoReadiness(base);
@@ -75,20 +78,22 @@ test('поднятый стоп-файл — критическая претен
 });
 
 test('пустой белый список, нет контакта, просроченный отпуск — три предупреждения', () => {
+  const yesterday = localDay(shiftDays(base.now, -1));
   const checks = autoReadiness({
     ...base,
-    cfg: { ...cfgAuto, mentions: { allowed: [], fallbackContact: '', onVacationUntil: '2026-12-20' } },
+    cfg: { ...cfgAuto, mentions: { allowed: [], fallbackContact: '', onVacationUntil: yesterday } },
   });
   for (const name of ['авто: белый список', 'авто: контакт', 'авто: отпуск']) {
     assert.equal(pick(checks, name).ok, false, name);
     assert.equal(pick(checks, name).critical, false, name);
   }
-  assert.match(pick(checks, 'авто: отпуск').detail, /2026-12-20/);
+  assert.match(pick(checks, 'авто: отпуск').detail, new RegExp(yesterday));
 });
 
 test('последний день отпуска ещё не просрочен', () => {
-  const checks = autoReadiness({ ...base, cfg: { ...cfgAuto, mentions: { ...cfgAuto.mentions, onVacationUntil: '2026-12-21' } } });
-  assert.equal(pick(checks, 'авто: отпуск').ok, true);
+  const today = localDay(base.now);
+  const checks = autoReadiness({ ...base, cfg: { ...cfgAuto, mentions: { ...cfgAuto.mentions, onVacationUntil: today } } });
+  assert.equal(pick(checks, 'авто: отпуск').ok, true, `onVacationUntil=${today}`);
 });
 
 test('секреты: конфиги проектов проверяются вместе с общим', () => {
@@ -151,11 +156,9 @@ test('отпуск: дата не в формате YYYY-MM-DD — провал,
 test('отпуск: сегодня считается по местной дате, а не по UTC', () => {
   // 21 декабря 22:00 UTC — в Москве уже 22-е. Отпуск «до 21-го» просрочен, «до 22-го» нет.
   const now = new Date('2026-12-21T22:00:00Z');
-  const day = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const vacation = (until) => pick(autoReadiness({ ...base, now, cfg: { ...cfgAuto, mentions: { ...cfgAuto.mentions, onVacationUntil: until } } }), 'авто: отпуск');
-  const yesterday = day(new Date(now.getTime() - 24 * 3600 * 1000));
-  assert.equal(vacation(day(now)).ok, true, `сегодня по месту: ${day(now)}`);
-  assert.equal(vacation(yesterday).ok, false, `вчера по месту: ${yesterday}`);
+  assert.equal(vacation(localDay(now)).ok, true, `сегодня по месту: ${localDay(now)}`);
+  assert.equal(vacation(localDay(shiftDays(now, -1))).ok, false, `вчера по месту: ${localDay(shiftDays(now, -1))}`);
 });
 
 test('пауза: нечитаемый стоп-файл не роняет отчёт, а становится пунктом с ошибкой', () => {
@@ -176,4 +179,14 @@ test('--auto: протухший токен Mattermost — критическа�
   assert.equal(mattermostCheck({ ...dead }).critical, false);
   assert.equal(mattermostCheck({ cfg, token: null, auto: true }).critical, true);
   assert.equal(mattermostCheck({ cfg, token: 't', me: { username: 'amir' }, auto: true }).ok, true);
+});
+
+test('отпуск: несуществующая дата — такой же провал, как мусор', () => {
+  const vacation = (until) => pick(autoReadiness({ ...base, cfg: { ...cfgAuto, mentions: { ...cfgAuto.mentions, onVacationUntil: until } } }), 'авто: отпуск');
+  for (const bad of ['2026-13-45', '2026-02-30', '2026-00-10']) {
+    assert.equal(vacation(bad).ok, false, bad);
+    assert.match(vacation(bad).detail, /YYYY-MM-DD/, bad);
+  }
+  // 2028 високосный: 29 февраля существует и провалом быть не должно.
+  assert.equal(vacation('2028-02-29').ok, true);
 });

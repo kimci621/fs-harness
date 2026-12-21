@@ -284,7 +284,7 @@ export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, p
   // Дата сравнивается с местной, а не с UTC: в MSK последний день отпуска иначе живёт лишние три часа.
   const today = localDay(now);
   if (!m.onVacationUntil) add('авто: отпуск', false, 'mentions.onVacationUntil не задан — в отказе не будет даты возвращения');
-  else if (!/^\d{4}-\d{2}-\d{2}$/.test(m.onVacationUntil)) add('авто: отпуск', false, `mentions.onVacationUntil: "${m.onVacationUntil}" — нужен формат YYYY-MM-DD, иначе дата сравнивается как попало`);
+  else if (!isRealDay(m.onVacationUntil)) add('авто: отпуск', false, `mentions.onVacationUntil: "${m.onVacationUntil}" — нужен существующий день в формате YYYY-MM-DD, иначе дата сравнивается как попало`);
   else if (m.onVacationUntil < today) add('авто: отпуск', false, `mentions.onVacationUntil: ${m.onVacationUntil} уже прошёл — отказы будут врать про даты`);
   else add('авто: отпуск', true, `mentions.onVacationUntil: ${m.onVacationUntil}`);
 
@@ -292,6 +292,10 @@ export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, p
 }
 
 const SECRET_LABELS = { telegram: 'Telegram', mattermost: 'Mattermost', jira: 'Jira', gitlab: 'GitLab' };
+
+// Форма и существование разом: 2026-02-30 round-trip не переживёт.
+const isRealDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s)
+  && new Date(Date.UTC(...s.split('-').map(Number).map((n, i) => (i === 1 ? n - 1 : n)))).toISOString().slice(0, 10) === s;
 
 const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
