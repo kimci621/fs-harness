@@ -107,11 +107,13 @@ test('секреты: конфиги проектов проверяются в�
     cfg: { ...cfgAuto, jira: {} },
     env: { FS_HARNESS_TELEGRAM: 't', FS_HARNESS_MATTERMOST: 't' },
     projectCfgs: [{ jira: { baseUrl: 'https://jira.example' } }],
+    // Ключа нет нигде: иначе проверка читала бы keychain настоящей машины и зависела от неё.
+    readSecretImpl: () => null,
   });
   const c = pick(checks, 'авто: секреты');
   assert.equal(c.ok, false);
   assert.equal(c.critical, true);
-  assert.match(c.detail, /FS_HARNESS_JIRA/);
+  assert.match(c.detail, /jira/);
 });
 
 // --- раунд 2: находки ревьюера ---
@@ -194,4 +196,24 @@ test('отпуск: несуществующая дата — такой же п
   }
   // 2028 високосный: 29 февраля существует и провалом быть не должно.
   assert.equal(vacation('2028-02-29').ok, true);
+});
+
+// --- ключ в keychain больше не провал: up --auto раздаёт его детям ---
+
+test('--auto: ключ не в env, но читается из keychain — не провал', () => {
+  const checks = autoReadiness({ ...base, env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => 'есть' });
+  const secrets = checks.find((c) => c.name === 'авто: секреты');
+  assert.equal(secrets.ok, true);
+  assert.match(secrets.detail, /из keychain, fsh up --auto раздаст их детям/);
+  // Значение ключа в отчёт не попадает.
+  assert.doesNotMatch(secrets.detail, /есть/);
+});
+
+test('--auto: ключа нет нигде — критичный провал с именем ключа, не значением', () => {
+  const checks = autoReadiness({ ...base, env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null });
+  const secrets = checks.find((c) => c.name === 'авто: секреты');
+  assert.equal(secrets.ok, false);
+  assert.equal(secrets.critical, true);
+  assert.match(secrets.detail, /ключей нет нигде: .*mattermost/);
+  assert.match(secrets.detail, /jira/);
 });

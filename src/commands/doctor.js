@@ -231,12 +231,14 @@ export function mattermostCheck({ cfg = {}, token = null, me = null, error = nul
 
 // Готовность к автономной неделе. Чистая функция: всё, что надо спросить у системы
 // (pmset, стоп-файл, env), приходит аргументами — так это проверяемо тестом.
-export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pauseError = null, pmsetOut = null, now = new Date() }) {
+export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pauseError = null, pmsetOut = null, now = new Date(), readSecretImpl = readSecret }) {
   const checks = [];
   const add = (name, ok, detail, critical = false) => checks.push({ name, ok, critical, detail });
   const cfgs = [cfg, ...projectCfgs];
 
-  // Секреты: что требуется из env и чего там нет. Плюс сам Mattermost: без baseUrl
+  // Секреты: что нужно демонам и достанется ли им это. Экран при `fsh up --auto` разблокирован,
+  // keychain отдаёт — значит ключ, который читается сейчас, уедет детям в env и проблемой не
+  // является. Беда только там, где ключа нет вообще. Плюс сам Mattermost: без baseUrl
   // слушателю упоминаний не с чем работать, и режим бессмыслен.
   const issues = [];
   const needed = [];
@@ -246,11 +248,15 @@ export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, p
       if (!issues.some((x) => x.envName === i.envName)) issues.push(i);
     }
   }
+  // Ключа нет ни в env, ни в keychain, ни в файле — вот это провал: раздать детям нечего.
+  const missing = issues.filter((i) => !readSecretImpl(i.name, { env, required: false }));
   const problems = [];
   if (!cfgs.some((c) => c.mattermost?.baseUrl)) problems.push('mattermost.baseUrl не задан — слушатель упоминаний не стартует');
-  if (issues.length) problems.push(`нет в env: ${issues.map((i) => `${i.envName} (${i.why})`).join(', ')}. На залоченном экране keychain молчит — экспортируй их перед fsh up --auto`);
+  if (missing.length) problems.push(`ключей нет нигде: ${missing.map((i) => `${i.name} (${i.why})`).join(', ')}. Заведи их — иначе демонам нечего раздать`);
   add('авто: секреты', problems.length === 0,
-    problems.length ? problems.join('; ') : `из env читаются: ${needed.map((n) => SECRET_LABELS[n] ?? n).join(', ')}`,
+    problems.length
+      ? problems.join('; ')
+      : `${needed.map((n) => SECRET_LABELS[n] ?? n).join(', ')} — ${issues.length ? 'из keychain, fsh up --auto раздаст их детям' : 'уже в env'}`,
     true);
 
   // pmset есть только на macOS и может быть недоступен: это «не проверено», а не провал.
