@@ -2,9 +2,13 @@ import { CliError } from '../errors.js';
 import { STATE_ROOT, isPaused } from '../pause.js';
 import { expandHome } from '../config.js';
 import { classifyMention, collectMentions, handleMention, loadState, saveState } from '../mentions.js';
+import { buildDigest } from '../digest.js';
 import { runQaAgent, runQaDeploy, splitMessage } from './qa-bot.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Раз в сутки: без этой строки в Telegram онемевший бот неотличим от тихой недели.
+const DIGEST_MS = 24 * 60 * 60 * 1000;
 
 // Токен сессии протух: слушатель не падает (иначе up погасил бы и разбор MR), а ждёт и пробует
 // снова. Обновить токен без человека нельзя — об этом уходит строка в Telegram.
@@ -60,6 +64,12 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   // Первый запуск не разгребает старую переписку: только то, что пришло после старта.
   if (!state.since) state.since = now();
   const save = () => saveState(stateRoot, state);
+  // Первый запуск отсчитывает сутки от себя: дайджест за пустое окно не нужен. Отметку пишем
+  // сразу — иначе каждый перезапуск сдвигал бы окно и дайджест не ушёл бы никогда.
+  if (!state.digestAt) {
+    state.digestAt = now();
+    save();
+  }
   // Водораздел: since двигается только до последнего подряд разобранного поста. Пропустили один
   // (пауза) — всё, что пришло позже него, в since не попадает и вернётся следующим циклом.
   // Живёт ровно один цикл: иначе после resume окно так и росло бы от застрявшего since.
@@ -69,7 +79,10 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     // Начатый срочный фикс не разжалуем: ветка и worktree могли быть созданы, слот суток занят,
     // даже если дальше фикс упал. Время берём прежнее — лимит считается по дню постановки.
     const final = prev?.action === 'urgent-fix' ? 'urgent-fix' : action;
-    state.handled[post.id] = { at: prev?.at ?? now(), action: final };
+    const entry = { at: prev?.at ?? now(), action: final };
+    // Слот суток за упавшим фиксом остаётся, но в дайджесте он честно идёт в «не вышло».
+    if (final !== action && action === 'failed') entry.failed = true;
+    state.handled[post.id] = entry;
     if (!barrier && post.create_at > state.since) state.since = post.create_at;
     save();
   };
@@ -116,7 +129,10 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   };
 
   // Токен сессии мёртв: ждём и пробуем снова — обновить его без человека нельзя.
+  // Флаг живёт в памяти процесса намеренно: после перезапуска первый же опрос поднимет его снова.
+  let tokenDead = false;
   const tokenPause = async (err) => {
+    tokenDead = true;
     log(`Mattermost: ${err.message}`);
     await safeNotify(`fsh mentions: чат отвалился — нужен \`fsh mm login\`. ${err.message}`);
     await sleepImpl(TOKEN_PAUSE_MS);
@@ -126,6 +142,17 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   // хранит только since и handled, а помечать запаузенный пост обработанным нельзя. После
   // перезапуска человек получит эту строку ещё раз. Апгрейд: третье поле в состоянии.
   const toldAboutPause = new Set();
+
+  // Дайджест уходит до опроса чата: мёртвый токен не должен отменять единственную строку,
+  // по которой владелец вообще узнаёт, что бот ещё жив.
+  const maybeDigest = async (paused) => {
+    const to = now();
+    if (to - state.digestAt < DIGEST_MS) return;
+    await safeNotify(buildDigest(state, { from: state.digestAt, to, paused, tokenDead }));
+    // Отметку двигаем и при упавшем Telegram: иначе дайджест полезет каждый цикл.
+    state.digestAt = to;
+    save();
+  };
 
   log(`👀 Слушатель упоминаний @${me.username}: раз в ${Math.round(intervalMs / 1000)}с, каталог ${projectDir}`);
   log(`✍️ Правки и деплой по просьбе: ${names.length ? names.join(', ') : 'никому (mentions.allowed пуст)'}`);
@@ -143,8 +170,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       barrier = false;
       // Ответ самим стоп-файлом не нужен: пишущие ветки проверяют его сами (handleMention).
       // Зовём его здесь ради ошибки stat — сбой выключателя должен ронять цикл, а не проходить
-      // незамеченным внутри разбора одного поста.
-      isPausedImpl(stateRoot);
+      // незамеченным внутри разбора одного поста. Заодно пауза попадает строкой в дайджест.
+      await maybeDigest(isPausedImpl(stateRoot));
 
       let posts;
       let counted = [];
@@ -155,6 +182,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
         // Потолок цикла режем сами и с головы окна: collectMentions отдаёт самые свежие, а since
         // двигается только по разобранным. Остаток не теряется — его доберёт следующий цикл.
         const found = await collect(mm, { me, since: state.since, handled: state.handled, limit: Number.MAX_SAFE_INTEGER });
+        tokenDead = false;
         posts = found.posts.slice(0, limit);
         counted = found.counted;
         for (const p of found.posts.slice(limit)) unfinished.add(p.channel_id);

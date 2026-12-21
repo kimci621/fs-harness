@@ -32,7 +32,10 @@ export function loadState(root = STATE_ROOT) {
   }
   const since = Number.isFinite(data?.since) ? data.since : 0;
   const handled = data?.handled && typeof data.handled === 'object' ? data.handled : {};
-  return { since, handled };
+  const state = { since, handled };
+  // Отметка о последнем дайджесте появляется только после первой отправки.
+  if (Number.isFinite(data?.digestAt)) state.digestAt = data.digestAt;
+  return state;
 }
 
 // Пишем во временный файл рядом и переименовываем: rename в пределах каталога атомарен,
@@ -41,7 +44,9 @@ export function saveState(root = STATE_ROOT, state) {
   mkdirSync(root, { recursive: true });
   const file = stateFile(root);
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ since: state.since ?? 0, handled: state.handled ?? {} }, null, 2)}\n`);
+  const data = { since: state.since ?? 0, handled: state.handled ?? {} };
+  if (Number.isFinite(state.digestAt)) data.digestAt = state.digestAt;
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
   renameSync(tmp, file);
   return file;
 }
