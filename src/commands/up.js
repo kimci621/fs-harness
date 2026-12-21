@@ -88,7 +88,7 @@ export function cmdUp(opts = {}, deps = {}) {
     clearTimer(syncTimer);
     // Процесс, ждущий перезапуска, сам уже не выйдет: закрываем его учёт здесь.
     for (const c of children) {
-      clearTimer(c.timer);
+      if (c.timer) clearTimer(c.timer);
       c.onStop?.();
       c.onStop = null;
     }
