@@ -113,6 +113,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
     );
   }
 
+  const forceResolve = opts.autoResolve === true;
   let stopped = false;
   let wake = null;
   // Сигнал будит демон посреди сна: иначе остановка ждала бы целый интервал.
@@ -190,7 +191,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           } catch (err) {
             return log(`${stamp()} ${cfg.repo}: повтор !${e.iid} отменён — конфиг не читается: ${err.message}`);
           }
-          if (fresh.watch?.enabled === false || !fresh.watch?.autoResolve) return log(`${stamp()} ${cfg.repo}: повтор !${e.iid} отменён — autoResolve выключен`);
+          if (fresh.watch?.enabled === false || !(forceResolve || fresh.watch?.autoResolve)) return log(`${stamp()} ${cfg.repo}: повтор !${e.iid} отменён — autoResolve выключен`);
           autoResolve(fresh, e, n + 1);
         }, delay));
       } catch (err) {
@@ -259,7 +260,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         try {
           const r = await poll(makeCtx(cfg), { asObject: true });
           log(`${stamp()} ${cfg.repo}: MR с событиями ${r.events.length}, отправлено ${r.notified}`);
-          if (cfg.watch?.autoResolve) for (const e of r.events) autoResolve(cfg, e);
+          if (forceResolve || cfg.watch?.autoResolve) for (const e of r.events) autoResolve(cfg, e);
         } catch (err) {
           // Опрос одного проекта упал — это не повод ронять демон: сеть моргает, токены протухают.
           log(`${stamp()} ${cfg.repo || name}: опрос упал — ${err.message}`);

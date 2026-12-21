@@ -42,7 +42,9 @@ export function cmdUp(opts = {}, deps = {}) {
   const childEnv = { ...env, FS_HARNESS_TELEGRAM: token };
 
   // QA-бот живёт в Mattermost и сам читает свой токен; здесь только решаем, поднимать ли его.
-  const commandList = [['bot'], ['watch', '--daemon']];
+  const commandList = opts.auto
+    ? [['bot'], ['watch', '--daemon', '--auto-resolve'], ['mentions', '--daemon']]
+    : [['bot'], ['watch', '--daemon']];
   if (readSecretImpl('mattermost-qa', { env, required: false })) {
     commandList.push(['qa-bot']);
   } else {
