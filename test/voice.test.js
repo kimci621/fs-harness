@@ -80,7 +80,9 @@ test('нет voice.md — падает prompt_missing, а не отвечает 
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
       const { voiceText } = await import(${JSON.stringify(url)});
       try { voiceText(); console.log('не упало'); } catch (e) { console.log(e.code); }
-    `], { encoding: 'utf8' }).trim();
+    // HOME подменён: с настоящим подпроцесс нашёл бы личный оверрайд
+    // ~/.config/fs-harness/prompts/voice.md, и на машине владельца тест краснел бы.
+    `], { encoding: 'utf8', env: { ...process.env, HOME: dir } }).trim();
     assert.equal(out, 'prompt_missing');
   } finally {
     rmSync(dir, { recursive: true, force: true });
