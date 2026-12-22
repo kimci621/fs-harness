@@ -27,7 +27,7 @@ const INTAKE_ROUNDS = 3;
 const ANSWER_HOURS = 14 * 24;
 const CI_WAIT_MS = 24 * 60 * MIN;
 // Приёмка сказала «нет»: повтор с нуля сжёг бы ещё час работы с тем же исходом.
-const REFUSED = new Set(['judge_rejected', 'gates_red', 'rules_committed']);
+const REFUSED = new Set(['judge_rejected', 'gates_red', 'rules_committed', 'issue_taken']);
 // Продолжать нечего: ран убрали или он упал так, что проще начать заново.
 const NO_RESUME = new Set(['run_not_found', 'run_not_resumable', 'resume_not_applicable']);
 

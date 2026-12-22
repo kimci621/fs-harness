@@ -182,6 +182,14 @@ export const implementAction = {
 
     async publish({ ctx, opts, target: issue, pre, ws, run, facts, say, signal }) {
       const { g, repo } = ctx;
+      // Без человека: пока писался код, задачу могли отдать другому.
+      if (opts.gates) {
+        const j = ctx.jira();
+        const [{ fields }, me] = await Promise.all([j.issue(issue.key), j.myself()]);
+        if (fields.assignee?.accountId !== me.accountId) {
+          throw new CliError(`Задача ${issue.key} назначена уже не на тебя. Ничего не запушено, код лежит в ${ws.dir}`, 1, 'issue_taken');
+        }
+      }
       say(`⬆ Пушу ${pre.branch}…`);
       ws.git(['push', '-u', 'origin', `HEAD:${pre.branch}`], ws.dir);
       const remoteSha = ws.git(['ls-remote', 'origin', `refs/heads/${pre.branch}`]).split(/\s+/)[0] || '';

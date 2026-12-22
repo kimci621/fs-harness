@@ -46,7 +46,8 @@ echo '{"event":"result","result":{"response":"сделано","status":"SUCCESS"
     repo: 'r/r',
     g: { listOpenMRs: async () => [], createMR: async (repo, f) => { created.push(f); return { iid: 4, title: f.title, web_url: 'https://gl/4' }; } },
     jira: () => ({
-      issue: async () => ({ key: 'FIT-1', fields: { summary: 'Кнопка', status: { name: 'В работе' } } }),
+      issue: async () => ({ key: 'FIT-1', fields: { summary: 'Кнопка', status: { name: 'В работе' }, assignee: { accountId: 'me' } } }),
+      myself: async () => ({ accountId: 'me' }),
       comments: async () => ({ comments: [] }),
     }),
   };
@@ -86,4 +87,19 @@ echo '{"event":"result","result":{"response":"сделано","status":"SUCCESS"
   assert.match(execFileSync('cat', [path.join(root, 'stdin.txt')], { encoding: 'utf8' }), /кнопка справа/, 'паспорт дошёл до исполнителя');
   assert.ok(git(['ls-remote', 'origin', 'refs/heads/feature/FIT-1'], path.join(root, 'project')), 'ветка в origin');
   assert.ok(existsSync(path.join(root, 'runs', res.run, 'gates-1.txt')));
+});
+
+test('задачу отдали другому, пока писался код: ни push, ни MR', async () => {
+  const log = [];
+  const issue = (accountId) => ({ key: 'FIT-1', fields: { summary: 'Кнопка', assignee: { accountId } } });
+  const publish = () => implementAction.action.publish({
+    ctx: {
+      repo: 'r/r', jira: () => ({ issue: async () => issue('other'), myself: async () => ({ accountId: 'me' }) }),
+      g: { listOpenMRs: async () => [], createMR: async () => { log.push('MR'); return { iid: 4 }; } },
+    },
+    ws: { dir: '/копия', git: (args) => { log.push(args[0]); return 'sha ref'; } },
+    opts: { gates: true }, target: issue('me'), pre: { branch: 'feature/FIT-1', target: 'dev' }, run: { dir: root }, facts: { head_sha: 'sha' }, say: () => {},
+  });
+  await assert.rejects(publish(), (e) => e.code === 'issue_taken' && /\/копия/.test(e.message));
+  assert.deepEqual(log, []);
 });
