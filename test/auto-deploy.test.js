@@ -53,7 +53,7 @@ async function world(fn, over = {}) {
     cfg: { projectDir: '/нет', stand: { url: 'https://dev{n}.x', shots: 'node s.mjs' } }, ...over,
   };
   const mm = {
-    post: async (channel, text, opts) => { w.log.push(`чат:${text}`); w.posted = opts; },
+    post: async (channel, text, opts) => { if (w.down) throw new Error('чат лежит'); w.log.push(`чат:${text}`); w.posted = opts; },
     upload: async (channel, name) => { w.log.push(`файл:${name}`); return `id-${name}`; },
   };
   putJob(root, { key: 'deploy:p', kind: 'deploy', lane: 'stand', query: 'feature/FIT-7', slot: null, backend: false, chat: { channel: 'c', root: 'r', post: 'p', text: 'выкати' }, ...w.job }, { now: 1 });
@@ -101,6 +101,16 @@ test('красная сборка: ответ в тред без повтора;
   await w.step();
   assert.equal(w.log[1], 'выкладка:7→3', 'слот выбран один раз');
 }));
+
+test('чат упал после выкладки: повтор только отвечает, второй раз не катит', () => world(async (w) => {
+  w.down = true;
+  await assert.rejects(w.step(), /чат лежит/);
+  w.down = false;
+  await w.step();
+  assert.deepEqual(w.log.filter((l) => /^(выкладка|чат:Выкатил)/.test(l)), [
+    'выкладка:7→3', 'чат:Выкатил фронт: `feature/FIT-7` → dev3, MR !7\nhttps://gl/job',
+  ]);
+}, { cfg: { projectDir: '/нет' } }));
 
 test('снимки не вышли или агент заметил поломку: знает владелец, в тред лишнего не пишем', () => world(async (w) => {
   w.shoot = () => { throw new Error('стенд не открывается'); };

@@ -12,7 +12,7 @@ import { renderTemplate } from './prompts.js';
 import { quoteFromChat } from './actions/urgent-fix.js';
 import { reviewAction } from './actions/review.js';
 import { runActionCLI } from './engine.js';
-import { cmdJira } from './commands/jira.js';
+import { cmdJira, issueUrl } from './commands/jira.js';
 import { permalink } from './commands/mm.js';
 import { runQaAgent, splitMessage } from './commands/qa-bot.js';
 import { jsonFrom, runSkill } from './skill-run.js';
@@ -158,6 +158,15 @@ export async function draftJob(job, { ctx, ask }) {
 
 // Задача в Jira на владельца по треду из чата. kind - bug, когда и так ясно, что это поломка; related - ссылка на задачу, о которой писали.
 export async function issueFromChat(job, { cfg, ctx }, { kind = null, related = '' } = {}, { agent = runQaAgent, jira = cmdJira } = {}) {
+  const from = await link(ctx, job.chat);
+  // Прошлый заход упал: Jira могла завести задачу, а ответ потерялся. Узнаём свою по ссылке на сообщение.
+  if (job.attempts) {
+    const { issues } = await ctx.jira().searchJql({
+      jql: `project = "${cfg.jira.projectKey}" AND reporter = currentUser() AND created >= -30d ORDER BY created DESC`, fields: ['summary', 'description'], max: 100,
+    });
+    const had = issues.find((i) => JSON.stringify(i.fields.description ?? '').includes(from));
+    if (had) return { key: had.key, url: issueUrl(ctx, had.key), summary: had.fields.summary };
+  }
   const { order = [], posts = {} } = await ctx.mm().thread(job.chat.root);
   const thread = order.map((id) => posts[id]).filter((p) => p?.message).sort((a, b) => a.create_at - b.create_at).slice(-30);
   const { text: prompt } = renderTemplate('issue-from-chat', {
@@ -171,7 +180,7 @@ export async function issueFromChat(job, { cfg, ctx }, { kind = null, related = 
   const tmp = mkdtempSync(path.join(tmpdir(), 'fsh-issue-'));
   try {
     const file = path.join(tmp, 'description.md');
-    writeFileSync(file, `${draft.description}\n\nОткуда: ${await link(ctx, job.chat)}\n${related ? `Связано с: ${related}\n` : ''}`);
+    writeFileSync(file, `${draft.description}\n\nОткуда: ${from}\n${related ? `Связано с: ${related}\n` : ''}`);
     const res = await jira(ctx, ['create', cfg.jira.projectKey, type, draft.summary], {
       file, assignee: 'me', set: type === bug ? [] : set, ...(component ? { component } : {}), yes: true, asObject: true,
     });

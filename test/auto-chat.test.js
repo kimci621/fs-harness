@@ -91,6 +91,12 @@ test('классификатор не справился: владелец по�
   assert.equal(loadState(root).handled.p1.action, 'fyi');
 }));
 
+test('классификатор не справился: реакции «увидел» нет', async () => tmp(async (root) => {
+  const mm = chat({}, direct.slice(0, 1));
+  await listen(root, mm, { agent: async () => ({ response: 'не JSON' }) });
+  assert.deepEqual(mm.calls.reacted, []);
+}));
+
 test('лимит подписки: посты не помечены, разбираются после сброса, сообщение одно', async () => tmp(async (root) => {
   const mm = chat({}, direct);
   let clock = 5000;

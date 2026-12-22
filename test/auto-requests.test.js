@@ -210,6 +210,30 @@ test('задача из чата: заводится один раз, ссылк
   assert.match(b.posted[0][0], /Кнопка\nhttps:\/\/jira\/FIT-1/);
 }));
 
+test('задача из чата: ответ Jira потерялся - повтор находит созданную, а не заводит вторую', async () => tmp(async (root) => {
+  const made = [];
+  const asked = [];
+  const b = bench(root, (job, api) => issueJob(job, { ...api, ctx: { ...api.ctx, jira: () => ({ searchJql: async (q) => {
+    asked.push(q.jql);
+    // Jira v3 отдаёт описание деревом, а не строкой.
+    return { issues: [
+      { key: 'FIT-8', fields: { summary: 'Чужая', description: null } },
+      { key: 'FIT-9', fields: { summary: 'Кнопка', description: { type: 'doc', content: [{ text: 'https://mm.example/team/pl/p1' }] } } },
+    ] };
+  } }) } }, {
+    agent: async () => ({ response: '{"type":"task","summary":"Кнопка","description":"Сделать"}' }),
+    jira: async (_, args) => { made.push(args); throw new Error('socket hang up'); },
+  }));
+  putJob(root, { key: 'issue:p1', kind: 'issue', lane: 'chat', project: 'front', title: 'Задача', chat }, { now: 1000 });
+  await b.go();
+  assert.deepEqual([made.length, asked.length], [1, 0]);
+  await b.go(3600_000);
+  assert.equal(made.length, 1);
+  assert.match(asked[0], /project = "?FIT"? AND reporter = currentUser\(\)/);
+  assert.equal(findJob(root, 'issue:p1', { now: b.clock() }).result.issue, 'FIT-9');
+  assert.match(b.posted[0][0], /Кнопка\n\/browse\/FIT-9/);
+}));
+
 test('ответ в чат: с источниками уходит сразу, без них ждёт владельца', async () => {
   const sure = '[SOURCES]\nуверенность: высокая\n- кнопка скрыта - a.vue:4\n[/SOURCES]';
   assert.deepEqual(splitSources(`Ответ\n\n${sure}`), { text: 'Ответ', sources: ['- кнопка скрыта - a.vue:4'], sure: true });

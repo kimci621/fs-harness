@@ -274,7 +274,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
             // Просьба могла быть любой: молча списать её в «к сведению» нельзя.
             await safeNotify(`🙋 Не разобрал сообщение в чате, посмотри сам: ${await permalink(ctx, post.id, post.channel_id) ?? post.id}\n${miss.message}`);
           }
-          const res = await handle(post, intent, {
+          // Не разобрали - не «увидел»: реакцию не ставим.
+          const res = auto && miss ? { action: 'fyi' } : await handle(post, intent, {
             cfg, mm, me, allowed, projectDir, enqueueFix, putWork, stateRoot, jira: ctx.jira, agent, deploy,
           });
           // Пришло при поднятом стоп-файле — значит не обработано: пометить его нельзя,

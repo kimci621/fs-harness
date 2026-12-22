@@ -76,6 +76,15 @@ test('дело спросило и ждёт; кнопка будит его, в�
   assert.deepEqual(await press(root, click(data), 4000), [['answerCallbackQuery', 'Уже решено']]);
 }));
 
+test('бот упал между ответом и побудкой дела: повтор той же кнопки его будит', async () => tmp(async (root) => {
+  const { said, done, run } = setup(root);
+  await run(1000);
+  answerAsk(root, listAsks(root)[0].id, { option: 0 }, { now: 2000 });
+  assert.deepEqual(await press(root, click(said[0].buttons[0][0].callback_data), 3000), [['answerCallbackQuery', 'Уже решено']]);
+  await run(3000);
+  assert.deepEqual(done, [{ answer: 'Красный', by: 'human' }]);
+}));
+
 test('ответ своим текстом на сообщение с вопросом', async () => tmp(async (root) => {
   const { done, run } = setup(root);
   await run(1000);

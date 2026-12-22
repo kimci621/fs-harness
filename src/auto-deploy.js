@@ -106,12 +106,16 @@ export async function deployJob(job, { cfg, ctx, signal, stateRoot }, { deploy =
     }
     if (!at.done) {
       const res = await deploy(g, repo, [String(mr.iid), at.slot], { asObject: true, quiet: true, buildJob: cfg.buildJob || undefined });
+      // Стенд выкачен: сбой чата ниже повторит только ответ.
+      save({ done: true, url: standUrl(cfg, at.slot) || res.deploy?.web_url || '' });
+    }
+    if (!at.told) {
       await sayInThread(ctx, job.chat, [
         `Выкатил ${label}: \`${mr.source_branch}\` → dev${at.slot}, MR !${mr.iid}`,
         at.was ? `До этого там была ${about(at.was)}.` : '',
-        standUrl(cfg, at.slot) || res.deploy?.web_url || '',
+        at.url,
       ].filter(Boolean).join('\n'));
-      save({ done: true });
+      save({ told: true });
     }
   } catch (err) {
     if (!FINAL.has(err.code)) throw err;

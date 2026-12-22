@@ -22,7 +22,7 @@ import {
   findFixButton, issueFixButton, fixButtons, sendButtons, formatResolveAllTelegram, BOT_COMMANDS, tgCall,
 } from '../tgbot.js';
 import { cmdResolveAll } from './resolve-all.js';
-import { answerAsk, askByMessage } from '../asks.js';
+import { answerAsk, askByMessage, readAsk } from '../asks.js';
 import { patchJob } from '../auto-queue.js';
 import { runQaDeploy } from './qa-bot.js';
 import { listLocks, lockKey } from '../locks.js';
@@ -221,9 +221,10 @@ async function runAskAnswer(p, { t, sayTo, fetchImpl, stateRoot, now }) {
   if (!id) return; // ответили на обычное сообщение бота - это не нам
   const ask = answerAsk(stateRoot, id, byButton ? { option: p.option } : { text: p.text }, { now: now() });
   if (byButton) await answerCallbackQuery(t.token, p.callbackId, { text: ask ? 'Принято' : 'Уже решено', fetchImpl }).catch(() => {});
+  // Дело ждало ответа: будим его сразу, а не на сроке вопроса. И на повторе: бот мог упасть, записав ответ, но не разбудив.
+  const job = (ask ?? readAsk(stateRoot, id))?.job;
+  if (job) patchJob(stateRoot, job, { next_at: now() });
   if (!ask) return byButton ? undefined : sayTo(p.chatId, 'Этот вопрос уже закрыт.');
-  // Дело ждало ответа: будим его сразу, а не на сроке вопроса.
-  if (ask.job) patchJob(stateRoot, ask.job, { next_at: now() });
   if (ask.message_id) await editMessageReplyMarkup(t.token, p.chatId, ask.message_id, { fetchImpl }).catch(() => {});
   await sayTo(p.chatId, `👌 ${escapeHtml(ask.answer)}`);
 }
