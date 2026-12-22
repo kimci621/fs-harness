@@ -20,7 +20,7 @@ export function resolveFailure(res, iid) {
 
 // Конфликт, отставание и треды одного моего MR.
 export async function resolveMrJob(job, { ctx, signal, stateRoot }, resolveAll = cmdResolveAll) {
-  const res = await resolveAll(ctx, { only: [job.iid], yes: true, asObject: true, signal, crossReview: true, limitsRoot: stateRoot });
+  const res = await resolveAll(ctx, { only: [job.iid], yes: true, asObject: true, signal, crossReview: true, gates: true, limitsRoot: stateRoot });
   const failed = resolveFailure(res, job.iid);
   if (failed) throw failed;
   const worked = (res?.mrs ?? []).some((m) => m.iid === job.iid);

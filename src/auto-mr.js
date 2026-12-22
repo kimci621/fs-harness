@@ -29,7 +29,7 @@ export function mrWork(row, { remindDays, now } = {}) {
 export async function ciJob(job, { cfg, ctx, signal, stateRoot }, { run = runActionCLI } = {}) {
   const res = await run(ciFixAction, ctx, [String(job.iid)], {
     cfg, projectDir: expandHome(cfg.projectDir), agent: cfg.agent, yes: true, json: true, asObject: true,
-    noApprovals: true, signal, limitsRoot: stateRoot,
+    noApprovals: true, gates: true, signal, limitsRoot: stateRoot,
   });
   const title = escapeHtml(job.title);
   if (res.hand_to_human) return { text: `🙋 CI красный, сам не починил: ${title}\n${escapeHtml(res.reason)}`, result: { ci: 'human' } };

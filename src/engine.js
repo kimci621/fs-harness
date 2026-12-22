@@ -7,6 +7,7 @@ import { parseClaudeLine, parseAgyLine, parseOpencodeLine } from './agent/stream
 import { createRun, saveArtifact, readRun, appendEvent, patchRunMeta, runIsActive, MAX_ARCHIVES } from './agent/journal.js';
 import { appendCost } from './costs.js';
 import { spawnAgent } from './agent/spawn.js';
+import { dropGitHooks, fixGates, GATE_ROUNDS, redGates } from './gates.js';
 import { renderTemplate } from './prompts.js';
 import { judge, isApproved, formatVerdict } from './judge/index.js';
 import { buildAcceptancePayload } from './judge/payload.js';
@@ -338,6 +339,7 @@ export function runAction(spec, ctx, input, opts = {}) {
         action: spec.name,
         onEvent: x.say,
         deps: opts.cfg?.workspace?.deps,
+        rules: Boolean(opts.gates),
         root: opts.cfg?.workspace?.root ? expandHome(opts.cfg.workspace.root) : undefined,
         ...x.pre.workspace,
       });
@@ -404,7 +406,7 @@ export function runAction(spec, ctx, input, opts = {}) {
         await collect(x);
       }
 
-      x.verdict = await accept(x);
+      x.verdict = await settle(x);
       const parked = await maybePark(x);
       if (parked) return parked;
       x.published = (a.publish ? await a.publish(x) : null) ?? {};
@@ -473,7 +475,7 @@ export function runAction(spec, ctx, input, opts = {}) {
     keep = true;
     await collect(x);
 
-    x.verdict = await accept(x);
+    x.verdict = await settle(x);
     const parked = await maybePark(x);
     if (parked) return parked;
     x.published = (a.publish ? await a.publish(x) : null) ?? {};
@@ -504,6 +506,32 @@ export function runAction(spec, ctx, input, opts = {}) {
       extra: x.extra,
     });
     x.phase('verify', 'done');
+  }
+
+  // Приёмка, а в автономном режиме ещё и проверки владельца перед push. Их сессия чинит код,
+  // поэтому новый коммит судья смотрит снова.
+  async function settle(x) {
+    let verdict = await accept(x);
+    const plan = opts.gates ? a.gates?.(x) : null;
+    if (!plan) return verdict;
+    for (let round = 1; ; round++) {
+      x.phase('gates', 'start');
+      const red = await redGates(ws, plan, { home: opts.home, signal: ac.signal });
+      if (!red.length) break;
+      saveArtifact(runDir, `gates-${round}.txt`, red.join('\n\n'));
+      if (round > GATE_ROUNDS) {
+        throw new CliError(`Проверки перед push не пройдены за ${GATE_ROUNDS} захода, ничего не запушено. Worktree сохранён: ${ws.dir}\n${red.join('\n')}`, 1, 'gates_red');
+      }
+      x.say(`🚧 Push не пускают проверки (${round}/${GATE_ROUNDS}), прохожу их.`);
+      const said = await fixGates(ws, plan, red, { signal: ac.signal, run: opts.runSkillImpl });
+      saveArtifact(runDir, `gates-${round}-answer.txt`, said);
+      const before = x.facts.head_sha;
+      await collect(x);
+      if (x.facts.head_sha !== before) verdict = await accept(x);
+    }
+    dropGitHooks(ws);
+    x.phase('gates', 'done');
+    return verdict;
   }
 
   // Приёмка: вердикт revise возвращает работу агенту в ту же сессию, не дальше maxRevise раз.

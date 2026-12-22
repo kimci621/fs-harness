@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { CliError } from './errors.js';
@@ -48,6 +48,7 @@ export async function acquireWorkspace({
   key,
   refs = [],
   deps = {},
+  rules = false,
   root = WORKTREE_ROOT,
   onEvent = () => {},
 }) {
@@ -72,8 +73,10 @@ export async function acquireWorkspace({
   }
   git(['worktree', 'add', '--detach', dir, base]);
   git(['checkout', '-b', branch], dir);
+  const copied = rules ? copyRules(git, project, dir) : [];
 
   const resolved = provideDeps(deps.strategy ?? 'clone', project, dir, onEvent);
+  if (copied.length) formatRules(dir, copied, onEvent);
 
   return workspace({
     dir,
@@ -169,6 +172,33 @@ function workspace(w) {
       }
     },
   };
+}
+
+// Правила и настройки владельца лежат мимо git, поэтому в worktree сами не попадают.
+const RULES = ['CLAUDE.local.md', 'AGENTS.md', '.claude', '.agents', '.fsk', '.husky/_', '.npmrc', '.env', ':!.claude/tmp', ':!**/__pycache__'];
+function copyRules(git, project, dir) {
+  const ignored = git(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...RULES], project);
+  const copied = [];
+  for (const f of ignored.split('\0').filter((f) => f && !f.endsWith('/'))) {
+    const dest = path.join(dir, f);
+    if (existsSync(dest)) continue;
+    copied.push(f);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    execFileSync('cp', ['-Rc', path.join(project, f), dest], { stdio: ['ignore', 'pipe', 'pipe'] }); // ссылки копируются ссылками
+  }
+  return copied;
+}
+
+// Prettier не знает про .git/info/exclude и краснел бы на копиях правил, а не на коде задачи.
+function formatRules(dir, files, onEvent) {
+  const bin = path.join(dir, 'node_modules', '.bin', 'prettier');
+  const own = files.filter((f) => !lstatSync(path.join(dir, f)).isSymbolicLink());
+  if (!existsSync(bin) || !own.length) return;
+  try {
+    execFileSync(bin, ['--write', '--ignore-unknown', '--log-level', 'error', ...own], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    onEvent(`⚠ Копии правил не отформатированы: ${String(err.stderr || err.message).trim().split('\n')[0]}`);
+  }
 }
 
 // node_modules в worktree. cp -Rc — APFS clonefile: секунды и ноль байт, при этом

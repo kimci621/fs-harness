@@ -238,6 +238,9 @@ export const threadsAction = {
       `${formatThreads(pre.threads)}\n\n### Подготовленные ответы\n\n` +
       facts.replies.map((r) => `- ${r.id}${r.resolve ? ' (резолв)' : ' (оставить открытым)'}: ${r.reply}`).join('\n'),
 
+    // Ветка уже в origin: перед push работает pre-push репозитория.
+    gates: ({ target: mr, facts }) => (facts.commits_ahead ? { branch: mr.source_branch, about: `MR: ${mr.web_url}, цель ${mr.target_branch}.` } : null),
+
     async publish({ ctx, target: mr, ws, facts, say }) {
       const { g, repo } = ctx;
       if (facts.commits_ahead > 0) {

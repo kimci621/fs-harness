@@ -316,6 +316,9 @@ export const ciFixAction = {
       };
     },
 
+    // Ветка уже в origin: перед push работает pre-push репозитория.
+    gates: ({ target: mr, facts }) => (facts.commits_ahead ? { branch: mr.source_branch, about: `MR: ${mr.web_url}, цель ${mr.target_branch}.` } : null),
+
     async publish({ ctx, opts, target: mr, pre, ws, facts, say }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу фикс в ${mr.source_branch}…`);

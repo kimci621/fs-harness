@@ -1,0 +1,185 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { runAction } from '../src/engine.js';
+import { redGates } from '../src/gates.js';
+import { acquireWorkspace, makeGit } from '../src/workspace.js';
+
+let root;
+let project;
+let home;
+const ID = ['-c', 'user.name=test', '-c', 'user.email=t@e.st'];
+const git = (args, cwd) => execFileSync('git', [...ID, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const put = (dir, file, text, mode = 0o644) => {
+  mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  writeFileSync(path.join(dir, file), text, { mode });
+};
+
+// pre-push как у проекта: агенту нужна отметка ревью на имя ветки, на detached HEAD - на имя из push.
+const PRE_PUSH = `#!/bin/sh
+[ -n "$CLAUDECODE" ] || exit 0
+read local sha remote rsha
+name=$(git branch --show-current); [ -n "$name" ] || name=\${remote#refs/heads/}
+[ -f "$(git rev-parse --git-common-dir)/marks/$(echo $name | tr / _)" ] || { echo "$name: ревью не было" >&2; exit 1; }
+`;
+
+before(() => {
+  root = mkdtempSync(path.join(tmpdir(), 'fs-harness-gates-'));
+  project = path.join(root, 'project');
+  home = path.join(root, 'home');
+  const origin = path.join(root, 'origin.git');
+  git(['init', '--bare', '-b', 'dev', origin], root);
+  git(['clone', origin, project], root);
+  put(project, 'f.txt', 'файл\n');
+  put(project, '.gitignore', 'CLAUDE.local.md\n.claude/local.yaml\n.claude/tmp\n.claude/skills/fsh\n.husky/_\n');
+  put(project, '.claude/rule.md', 'правило из git\n');
+  put(project, '.fs-harness/prompts/gates-test.md', '---\nvars: [where]\n---\nработай в {{where}}\n');
+  git(['add', '.'], project);
+  git(['commit', '-m', 'база'], project);
+  git(['push', 'origin', 'dev', 'dev:feature/FIT-1'], project);
+  // То, что лежит мимо git.
+  put(project, 'CLAUDE.local.md', 'мои правила\n');
+  put(project, '.claude/local.yaml', 'a: 1\n');
+  put(project, '.claude/tmp/shot.png', 'мусор');
+  mkdirSync(path.join(project, '.claude', 'skills'), { recursive: true });
+  symlinkSync('../../нет-такого', path.join(project, '.claude/skills/fsh'));
+  put(project, '.husky/_/pre-push', PRE_PUSH, 0o755);
+  git(['config', 'core.hooksPath', '.husky/_'], project);
+  git(['config', 'user.name', 'test'], project);
+  git(['config', 'user.email', 't@e.st'], project);
+});
+after(() => rmSync(root, { recursive: true, force: true }));
+
+const work = (key, ref = 'dev') => acquireWorkspace({ mode: 'ephemeral-worktree', action: 'gates', project, ref, key, rules: true, deps: { strategy: 'none' }, root: path.join(root, 'wt') });
+const mark = (name) => put(project, `.git/marks/${name.replaceAll('/', '_')}`, '');
+const settings = (hooks) => put(home, '.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: hooks.map(([matcher, command]) => ({ matcher, hooks: [{ type: 'command', command }] })) } }));
+
+test('правила владельца попадают в worktree, мусор и файлы из git - нет', async () => {
+  const ws = await work('rules');
+  assert.equal(readFileSync(path.join(ws.dir, 'CLAUDE.local.md'), 'utf8'), 'мои правила\n');
+  assert.ok(existsSync(path.join(ws.dir, '.claude/local.yaml')));
+  assert.equal(readlinkSync(path.join(ws.dir, '.claude/skills/fsh')), '../../нет-такого');
+  assert.ok(!existsSync(path.join(ws.dir, '.claude/tmp')));
+  assert.equal(ws.git(['status', '--porcelain'], ws.dir), '', 'скопированное не видно git');
+  ws.cleanup(false);
+
+  const plain = await acquireWorkspace({ mode: 'ephemeral-worktree', action: 'gates', project, ref: 'dev', key: 'plain', deps: { strategy: 'none' }, root: path.join(root, 'wt') });
+  assert.ok(!existsSync(path.join(plain.dir, 'CLAUDE.local.md')), 'без автономного режима всё как раньше');
+  plain.cleanup(false);
+});
+
+test('копии правил форматируются, чтобы prettier проекта не краснел на них', async () => {
+  put(project, 'node_modules/.bin/prettier', '#!/bin/sh\nfor f in "$@"; do case "$f" in --*|error) ;; *) echo "ровно" >> "$f" ;; esac; done\n', 0o755);
+  try {
+    const ws = await acquireWorkspace({ mode: 'ephemeral-worktree', action: 'gates', project, ref: 'dev', key: 'fmt', rules: true, deps: { strategy: 'clone' }, root: path.join(root, 'wt') });
+    assert.match(readFileSync(path.join(ws.dir, 'CLAUDE.local.md'), 'utf8'), /ровно/);
+    assert.equal(readFileSync(path.join(ws.dir, '.claude/rule.md'), 'utf8'), 'правило из git\n', 'файлы из git не трогаем');
+    assert.equal(readFileSync(path.join(project, 'CLAUDE.local.md'), 'utf8'), 'мои правила\n', 'оригинал не трогаем');
+    assert.equal(readlinkSync(path.join(ws.dir, '.claude/skills/fsh')), '../../нет-такого');
+    ws.cleanup(false);
+  } finally {
+    rmSync(path.join(project, 'node_modules'), { recursive: true, force: true });
+  }
+});
+
+test('новая ветка: хуки владельца решают, пускать ли команду', async () => {
+  const ws = await work('hooks');
+  const plan = { branch: 'feature/FIT-2', fresh: true, commands: ['git push origin HEAD:feature/FIT-2'], files: [] };
+  mark(ws.branch);
+  const deny = (d) => `echo '${JSON.stringify({ hookSpecificOutput: { permissionDecision: d, permissionDecisionReason: `ответ ${d}` } })}'`;
+  settings([
+    ['Bash', 'grep -q "git push" && { echo "нет отчёта" >&2; exit 2; }'],
+    ['Bash|Write', deny('deny')],
+    ['', deny('ask')],
+    ['Bash', deny('allow')],
+    ['Edit|Write', 'echo "не про нас" >&2; exit 2'],
+    ['Bash', `echo '{"hookSpecificOutput":{"additionalContext":"правило"}}'`],
+  ]);
+  const red = await redGates(ws, plan, { home });
+  assert.equal(red.length, 3);
+  for (const why of [/нет отчёта/, /ответ deny/, /ответ ask/]) assert.ok(red.some((r) => why.test(r)), String(why));
+
+  settings([['Bash', 'true']]);
+  assert.deepEqual(await redGates(ws, plan, { home }), []);
+  const missing = path.join(root, 'mr.md');
+  assert.match((await redGates(ws, { ...plan, files: [{ path: missing, what: 'Напиши описание.' }] }, { home })).join(), /mr\.md\. Напиши описание/);
+
+  settings([['Bash', 'exit 1']]);
+  await assert.rejects(redGates(ws, plan, { home }), { code: 'gate_broken' });
+  settings([]);
+  ws.cleanup(false);
+});
+
+test('ветка из origin: засчитывается и старая отметка её имени, и новая отметка worktree', async () => {
+  const ws = await work('old', 'feature/FIT-1');
+  git(['commit', '--allow-empty', '-m', 'правка'], ws.dir);
+  const plan = { branch: 'feature/FIT-1' };
+  assert.match((await redGates(ws, plan, { home })).join(), /ревью не было/);
+  mark(ws.branch);
+  assert.deepEqual(await redGates(ws, plan, { home }), []);
+  assert.equal(ws.git(['branch', '--show-current'], ws.dir), ws.branch, 'worktree остался на своей ветке');
+  ws.cleanup(false);
+
+  const again = await work('again', 'feature/FIT-1');
+  git(['commit', '--allow-empty', '-m', 'правка'], again.dir);
+  mark('feature/FIT-1');
+  assert.deepEqual(await redGates(again, plan, { home }), []);
+  rmSync(path.join(project, '.git/marks'), { recursive: true });
+  again.cleanup(false);
+});
+
+const verdict = { decision: 'approve', confidence: 0.9, summary: 'ок', findings: [], checks: [], next: { action: 'push', hint: '' } };
+function autoRun(seen, over = {}) {
+  const action = {
+    title: 'тест', target: 'none', writes: true, isolation: 'ephemeral-worktree', prompt: 'gates-test',
+    agent: { default: 'echo' }, judge: { gate: 'pre-push', role: 'acceptance' },
+    precheck: () => ({ projectDir: project, workspace: { project, ref: 'feature/FIT-1', key: 'run' } }),
+    context: ({ ws }) => ({ where: ws.dir }),
+    goal: () => 'гейты',
+    verify: ({ ws }) => ({ head_sha: makeGit(ws.dir)(['rev-parse', 'HEAD']), diff: 'diff' }),
+    gates: () => ({ branch: 'feature/FIT-1', about: 'MR: https://gl/1' }),
+    publish: ({ ws, facts }) => { seen.push('push'); ws.git(['push', 'origin', 'HEAD:feature/FIT-1'], ws.dir); return { sha: facts.head_sha }; },
+    result: ({ published }) => published,
+  };
+  return runAction({ name: 'gates-test', kind: 'action', usage: 'x', action }, {}, {}, {
+    agent: 'echo', yes: true, asObject: true, projectDir: project, runsDir: path.join(root, 'runs'), home, gates: true,
+    cfg: { agents: { echo: { bin: 'echo' } }, workspace: { root: path.join(root, 'wt'), deps: { strategy: 'none' } }, judge: { profiles: { fake: { provider: 'fake' } }, roles: { acceptance: ['fake'] } } },
+    makeProvider: async () => ({ name: 'fake', complete: async () => { seen.push('judge'); return { text: JSON.stringify(verdict), cost: 0 }; } }),
+    ...over,
+  });
+}
+
+test('красная проверка: ревью чинит код, судья смотрит снова, и только потом push', async () => {
+  const seen = [];
+  const run = autoRun(seen, {
+    runSkillImpl: async ({ prompt, cwd }) => {
+      seen.push('review');
+      assert.match(prompt, /ревью не было/);
+      assert.match(prompt, /https:\/\/gl\/1/);
+      put(cwd, 'f.txt', 'починено\n');
+      git(['commit', '-am', 'fix: находка ревью'], cwd);
+      mark(git(['branch', '--show-current'], cwd));
+      return 'готово';
+    },
+  });
+  const res = await run.result;
+  assert.deepEqual(seen, ['judge', 'review', 'judge', 'push']);
+  assert.equal(git(['ls-remote', 'origin', 'refs/heads/feature/FIT-1'], project).split(/\s/)[0], res.sha);
+});
+
+test('проверку не прошли за три захода - push нет, причина в ошибке', async () => {
+  const seen = [];
+  const run = autoRun(seen, { runSkillImpl: async () => { seen.push('review'); return 'не смог'; } });
+  await assert.rejects(run.result, (e) => e.code === 'gates_red' && /ревью не было/.test(e.message));
+  assert.deepEqual(seen, ['judge', 'review', 'review', 'review']);
+  assert.ok(readdirSync(path.join(root, 'runs', run.id)).includes('gates-3-answer.txt'));
+});
+
+test('без автономного режима проверки не зовутся', async () => {
+  const seen = [];
+  await autoRun(seen, { gates: undefined }).result;
+  assert.deepEqual(seen, ['judge', 'push']);
+});
