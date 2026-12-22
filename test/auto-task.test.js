@@ -25,6 +25,13 @@ async function world(fn, over = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'auto-task-'));
   const passport = path.join(root, 'FIT-1.md');
   writeFileSync(passport, '---\nstatus: dev\n---\n');
+  // Скилл отдаёт паспорт той задачи, которую принимал.
+  const taken = (res, prompt) => {
+    const file = path.join(root, `${/FIT-\d+/.exec(prompt)[0]}.md`);
+    if (res.passport !== passport || file === passport) return res;
+    writeFileSync(file, readFileSync(passport));
+    return { ...res, passport: file };
+  };
   const w = {
     root, passport, log: [], now: NOON, intakes: [{ ready: true, passport }], open: [], branches: [], mr: { ...READY }, prompts: [],
     issue: {
@@ -54,7 +61,7 @@ async function world(fn, over = {}) {
     cfg, ctx, stateRoot: root, now: () => w.now, signal: new AbortController().signal,
     ask: (q) => askOwner(root, { ...q, key: `task#${q.key}` }, async () => ({ message_id: 1, chat: { id: 1 } }), { now: w.now }),
   }, {
-    skill: async ({ prompt }) => { w.log.push('приём'); w.prompts.push(prompt); return JSON.stringify(w.intakes.shift()); },
+    skill: async ({ prompt }) => { w.log.push('приём'); w.prompts.push(prompt); return JSON.stringify(taken(w.intakes.shift(), prompt)); },
     run: async (action, c, args, opts) => { w.action = action.name; w.log.push(opts.resumeOf ? `дальше:${opts.resumeOf}:${opts.agent}` : `код:${args[0]}→${opts.target}`); w.opts = opts; return w.build(opts); },
     agent: async () => ({ response: '{"type":"task","summary":"Не жмётся оплата","description":"Чинить"}' }),
     jira: async (c, args, o) => {
@@ -358,4 +365,42 @@ test('вместо паспорта задачи назвали другой ф�
   w.put();
   await assert.rejects(w.step(), { code: 'intake_empty' });
   assert.deepEqual(w.log, ['приём']);
+}));
+
+test('приём назвал паспорт соседней задачи: код по чужому описанию не пишем', () => world(async (w) => {
+  const other = path.join(w.root, 'FIT-2.md');
+  writeFileSync(other, '---\nstatus: dev\n---\n');
+  w.intakes = [{ ready: true, passport: other }];
+  w.put();
+  await assert.rejects(w.step(), { code: 'intake_empty' });
+  assert.deepEqual(w.log, ['приём']);
+}));
+
+test('задачу отдали другому во время приёма или кода: статус, поля и сдачу не трогаем', async () => {
+  const away = (w) => { w.issue = { ...w.issue, fields: { ...w.issue.fields, assignee: { accountId: 'other' } } }; };
+  await world(async (w) => {
+    w.put();
+    const shift = w.intakes.shift.bind(w.intakes);
+    w.intakes.shift = () => { away(w); return shift(); };
+    const res = await w.step();
+    assert.match(res.text, /назначена не на тебя/);
+    assert.deepEqual(w.log, ['приём']);
+  });
+  await world(async (w) => {
+    w.put();
+    w.build = () => { away(w); return { run: 'r1', mr: { iid: 9 }, fields: { Контент: 'нет' } }; };
+    const res = await w.step();
+    assert.match(res.text, /назначена не на тебя/);
+    assert.deepEqual(w.log, ['приём', 'jira:5', 'код:FIT-1→dev']);
+  });
+});
+
+test('поле заполнили, пока писался код: своим значением не затираем', () => world(async (w) => {
+  w.put();
+  w.build = () => {
+    w.issue = { ...w.issue, fields: { ...w.issue.fields, c1: 'от человека' } };
+    return { run: 'r1', mr: { iid: 9 }, fields: { Контент: 'нет' } };
+  };
+  await w.step();
+  assert.ok(!w.log.some((l) => l.startsWith('field')), w.log.join());
 }));

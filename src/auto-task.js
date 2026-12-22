@@ -13,7 +13,7 @@ import { runActionCLI } from './engine.js';
 import { epicOf } from './epics.js';
 import { CliError } from './errors.js';
 import { truncate } from './format.js';
-import { ISSUE_KEY, fieldByName, fieldIdByName, fieldText } from './jira.js';
+import { fieldByName, fieldIdByName, fieldText } from './jira.js';
 import { renderTemplate } from './prompts.js';
 import { jsonFrom, runSkill } from './skill-run.js';
 import { escapeHtml } from './tgbot.js';
@@ -73,7 +73,7 @@ async function intake({ key, urgent, projectDir, at, save, ask, signal }, skill)
     if (!res.ready && !res.questions?.length) return { stop: res.why || 'приём не закрыт, причину скилл не назвал' };
     if (res.ready) {
       // Путь назвала модель: чужой файл в промпт исполнителя не пускаем.
-      if (!ISSUE_KEY.test(path.basename(res.passport ?? '', '.md')) || !existsSync(res.passport)) throw new CliError(`Приём ${key} закрыт, а паспорта нет: ${res.passport}`, 1, 'intake_empty');
+      if (path.basename(res.passport ?? '') !== `${key}.md` || !existsSync(res.passport)) throw new CliError(`Приём ${key} закрыт, а паспорта нет: ${res.passport}`, 1, 'intake_empty');
       if (!/^status:\s*dev\b/m.test(readFileSync(res.passport, 'utf8'))) throw new CliError(`Приём ${key} закрыт на словах, а в паспорте статус другой: ${res.passport}`, 1, 'intake_empty');
       return { passport: res.passport };
     }
@@ -111,7 +111,14 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
   // Сделанное помнится, пока дело не закрыто: повторная просьба из чата не начинает задачу заново.
   const at = job.at && !job.at.over ? { ...job.at } : { started_at: now() };
   const save = (patch) => patchJob(stateRoot, job.key, { at: Object.assign(at, patch) });
-  const issue = await j.issue(key);
+  const me = (await j.myself()).accountId;
+  let issue;
+  // Приём и код идут часами: за это время задачу могли отдать другому, а её поля заполнить.
+  const mine = async () => {
+    issue = await j.issue(key);
+    return issue.fields.assignee?.accountId === me;
+  };
+  const isMine = await mine();
   const title = `${key} ${issue.fields.summary}`;
   const stop = async (why) => {
     save({ over: true });
@@ -119,8 +126,8 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
     return { text: `🙋 ${escapeHtml(title)}\nСам не доведу: ${escapeHtml(truncate(why, 1500))}\n${url}`, result: { task: 'human' } };
   };
 
-  // Каждый заход: пока дело ждало, задачу могли отдать другому.
-  if (issue.fields.assignee?.accountId !== (await j.myself()).accountId) return stop('она назначена не на тебя. Назначь на себя и попроси ещё раз');
+  const taken = 'она назначена не на тебя. Назначь на себя и попроси ещё раз';
+  if (!isMine) return stop(taken);
 
   const branch = branchFor(key, cfg.branchPattern);
   if (!at.mr) {
@@ -139,6 +146,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
     const res = await intake({ key, urgent: job.kind === 'fix', projectDir, at, save, ask, signal }, skill);
     if (res.stop) return stop(res.stop);
     save({ passport: res.passport });
+    if (!(await mine())) return stop(taken);
   }
 
   if (!at.mr) {
@@ -150,6 +158,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
     try {
       const res = await build(implementAction, [key], { target, passport: at.passport, agent: EXEC_AGENT }, { cfg, ctx, projectDir, at, save, signal, stateRoot }, { run, agentOf });
       save({ mr: res.mr.iid, fields: res.fields ?? {}, pushed_at: now() });
+      if (!(await mine())) return stop(`MR !${res.mr.iid} открыт, но задача уже не твоя: ${taken}`);
     } catch (err) {
       if (REFUSED.has(err.code)) return stop(err.message);
       throw err;
