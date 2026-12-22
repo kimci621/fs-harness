@@ -36,7 +36,8 @@ const movedAt = (mr, discussions, commitAt) => [
 
 // Снимок моих открытых MR без черновиков: треды, ждущие моего ответа, файлы конфликта, отставание.
 // probe(mr) → {files, behind, moved_at} считает git локально; нет probe — эти поля null.
-// staleDays — после скольких дней тишины MR считается застрявшим (только автономный режим).
+// staleDays — после скольких дней тишины MR считается застрявшим (только автономный режим);
+// с ним же в снимок идут апрув и пайплайн: по ним автономный режим чинит CI и напоминает ревьюерам.
 export async function snapshot(ctx, { probe = null, prev = null, staleDays = 0, now = Date.now() } = {}) {
   const { mrs } = await cmdMRS(ctx.g, ctx.repo, { asObject: true, author: 'me' });
   const me = (await ctx.g.me())?.username;
@@ -53,6 +54,7 @@ export async function snapshot(ctx, { probe = null, prev = null, staleDays = 0, 
       iid: mr.iid, title: mr.title, url: mr.web_url, branch: mr.source_branch, target: mr.target_branch,
       threads, files: git.files ?? null, behind: git.behind ?? null,
       moved_at: moved, stale: Boolean(staleDays && moved && now - moved > staleDays * 86_400_000),
+      ...(staleDays ? { approved: mr.approved, pipeline: mr.pipeline, pipeline_stale: mr.pipeline_stale } : {}),
     };
   });
   // Не посчитался MR — держим прошлое состояние, иначе следующий опрос выдал бы его старое за новое.

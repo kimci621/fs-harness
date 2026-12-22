@@ -143,9 +143,10 @@ export const DEFAULTS = {
     fallbackContact: '@emil.latypov',
     restartBackoffSeconds: [30, 60, 120, 300],
   },
-  // Дела автономного режима (fsh up --auto). issue - чем заполнить задачу, которую завели по просьбе
+  // Дела автономного режима (fsh up --auto). remindDays - через сколько рабочих дней тишины напомнить
+  // ревьюеру, 0 - не напоминать. issue - чем заполнить задачу, которую завели по просьбе
   // из чата: тип для поломки и для остального, компонент; set - обязательные поля типа task, «Поле=значение».
-  auto: { issue: { bug: 'Bug', task: 'Task', component: '', set: [] } },
+  auto: { remindDays: 2, issue: { bug: 'Bug', task: 'Task', component: '', set: [] } },
   // Флоу задачи в Jira для task start/submit. startStatus — куда start переводит задачу (пусто — не трогает);
   // requiredFields — поля, без которых submit не отправит в ревью; selfFields — поля-пользователи,
   // которые submit заполняет мной, если пусты; mrBlocks — заголовки, обязательные в описании MR.
