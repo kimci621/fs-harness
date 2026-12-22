@@ -95,7 +95,8 @@ export async function deployJob(job, { cfg, ctx, signal, stateRoot }, { deploy =
   const label = job.backend ? 'бэкенд' : 'фронт';
   let mr;
   try {
-    mr = await resolveMR(g, repo, job.query);
+    // После выкладки MR могли влить, а поиск видит только открытые.
+    mr = at.mr ?? await resolveMR(g, repo, job.query);
     if (!at.slot) {
       const { slot, was, busy } = await pickSlot(g, repo, mr, job.slot);
       if (!slot) {
@@ -107,7 +108,8 @@ export async function deployJob(job, { cfg, ctx, signal, stateRoot }, { deploy =
     if (!at.done) {
       const res = await deploy(g, repo, [String(mr.iid), at.slot], { asObject: true, quiet: true, buildJob: cfg.buildJob || undefined });
       // Стенд выкачен: сбой чата ниже повторит только ответ.
-      save({ done: true, url: standUrl(cfg, at.slot) || res.deploy?.web_url || '' });
+      const { iid, title, web_url, source_branch, target_branch } = mr;
+      save({ done: true, url: standUrl(cfg, at.slot) || res.deploy?.web_url || '', mr: { iid, title, web_url, source_branch, target_branch } });
     }
     if (!at.told) {
       await sayInThread(ctx, job.chat, [

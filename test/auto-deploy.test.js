@@ -112,6 +112,15 @@ test('чат упал после выкладки: повтор только о�
   ]);
 }, { cfg: { projectDir: '/нет' } }));
 
+test('MR влили, пока чат лежал: ответ о выкладке всё равно доходит', () => world(async (w) => {
+  w.down = true;
+  await assert.rejects(w.step(), /чат лежит/);
+  w.down = false;
+  w.g = { ...w.g, listOpenMRs: async () => [], getMR: async () => { throw new CliError('MR не найден', 1, 'mr_not_found'); } };
+  await w.step();
+  assert.deepEqual(w.log.filter((l) => /^(выкладка|чат:)/.test(l)), ['выкладка:7→3', 'чат:Выкатил фронт: `feature/FIT-7` → dev3, MR !7\nhttps://gl/job']);
+}, { cfg: { projectDir: '/нет' } }));
+
 test('снимки не вышли или агент заметил поломку: знает владелец, в тред лишнего не пишем', () => world(async (w) => {
   w.shoot = () => { throw new Error('стенд не открывается'); };
   const res = await w.step();
