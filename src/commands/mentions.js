@@ -54,6 +54,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     // Предохранитель: за один цикл разбирается не больше десяти постов, сколько бы их ни пришло.
     // Каждый пост — это вызов агента, и без потолка чужой флуд крутил бы его без конца.
     limit = 10,
+    // Отметка «жив» для fsh up status: после каждого удачного чтения чата.
+    beat = () => {},
   } = deps;
 
   // Выключатель слушателя. fsh up --auto поднимает его на время своих процессов (FS_HARNESS_AUTO),
@@ -230,6 +232,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       // незамеченным внутри разбора одного поста. Заодно пауза попадает строкой в дайджест.
       await maybeDigest(isPausedImpl(stateRoot));
       if (limitedUntil > now()) {
+        beat();
         if (cycle < cycles) await sleepImpl(intervalMs);
         continue;
       }
@@ -244,6 +247,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
         // двигается только по разобранным. Остаток не теряется — его доберёт следующий цикл.
         const found = await collect(mm, { me, since: state.since, handled: state.handled, limit: Number.MAX_SAFE_INTEGER, seenThreads });
         tokenDead = false;
+        beat();
         posts = found.posts.slice(0, limit);
         counted = found.counted;
         for (const p of found.posts.slice(limit)) unfinished.add(p.channel_id);

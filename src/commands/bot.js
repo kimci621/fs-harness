@@ -60,6 +60,7 @@ export async function cmdBot(opts = {}, deps = {}) {
     spawnAgentImpl = spawnAgent,
     resolveAll = cmdResolveAll,
     locksRoot,
+    beat = () => {},
   } = deps;
 
   let cfg = loadCfg(env, {});
@@ -163,6 +164,7 @@ export async function cmdBot(opts = {}, deps = {}) {
         await sleep(5000);
         continue;
       }
+      beat();
 
       for (const u of updates) {
         if (stopped) break;

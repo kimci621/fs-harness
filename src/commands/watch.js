@@ -110,6 +110,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
     now = () => Date.now(),
     cycles = Infinity,
     log = console.log,
+    beat = () => {},
   } = deps;
 
   const names = Object.keys(loadCfg(env, {}).projects ?? {});
@@ -290,6 +291,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   try {
     while (!stopped && cycle < cycles) {
       cycle++;
+      beat();
 
       // Авто-gc worktree: не чаще раза в час
       const rootCfg = loadCfg(env, {});
@@ -467,11 +469,18 @@ export const sleepFor = (ms, cancelHolder = {}) =>
 
 // fsh watch install — печатаем юнит, а не ставим: ~/Library/LaunchAgents это глобальный
 // конфиг, и трогать его сами мы не должны (CLAUDE.md).
-export function serviceText(cfg = {}, { platform = process.platform, node = process.execPath, script = process.argv[1], home = homedir(), path: envPath = process.env.PATH } = {}) {
-  const label = 'com.fitstars.fs-harness.watch';
-  const logDir = path.join(home, '.local', 'state', 'fs-harness', 'watch');
+const UNITS = {
+  watch: { args: ['watch', '--daemon'], about: 'fsh watch — фоновый опрос MR', log: 'watch/daemon' },
+  // Ключей в юните нет: up читает их из keychain при входе в систему и раздаёт детям сам.
+  up: { args: ['up', '--auto'], about: 'fsh up --auto — автономный режим', log: 'up', first: ['# сначала останови fsh up, запущенный руками'] },
+};
+
+export function serviceText(cfg = {}, { unit = 'watch', platform = process.platform, node = process.execPath, script = process.argv[1], home = homedir(), path: envPath = process.env.PATH } = {}) {
+  const { args, about, log, first = [] } = UNITS[unit];
+  const label = `com.fitstars.fs-harness.${unit}`;
+  const logFile = path.join(home, '.local', 'state', 'fs-harness', log);
   // В юнит попадают только секреты: chat_id и остальное демон и так читает из конфига.
-  const secrets = [...new Set(daemonSecretIssues(cfg, {}).map((i) => i.envName))];
+  const secrets = unit === 'watch' ? [...new Set(daemonSecretIssues(cfg, {}).map((i) => i.envName))] : [];
   // PATH обязателен: launchd даёт /usr/bin:/bin:/usr/sbin:/sbin, а glab лежит в homebrew —
   // без него демон на каждом опросе получает spawn glab ENOENT.
   const vars = [['PATH', envPath ?? ''], ...secrets.map((n) => [n, '<значение>'])];
@@ -490,38 +499,37 @@ export function serviceText(cfg = {}, { platform = process.platform, node = proc
   <array>
     <string>${node}</string>
     <string>${script}</string>
-    <string>watch</string>
-    <string>--daemon</string>
+${args.map((a) => `    <string>${a}</string>`).join('\n')}
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-${envBlock}  <key>StandardOutPath</key><string>${path.join(logDir, 'daemon.log')}</string>
-  <key>StandardErrorPath</key><string>${path.join(logDir, 'daemon.err.log')}</string>
+${envBlock}  <key>StandardOutPath</key><string>${logFile}.log</string>
+  <key>StandardErrorPath</key><string>${logFile}.err.log</string>
 </dict>
 </plist>`,
-      hint: [`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/${label}.plist`, `launchctl bootout gui/$(id -u)/${label}   # снять`],
+      hint: [...first, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/${label}.plist`, `launchctl bootout gui/$(id -u)/${label}   # снять`],
     };
   }
 
   return {
-    file: path.join(home, '.config', 'systemd', 'user', 'fsh-watch.service'),
+    file: path.join(home, '.config', 'systemd', 'user', `fsh-${unit}.service`),
     text: `[Unit]
-Description=fsh watch — фоновый опрос MR
+Description=${about}
 
 [Service]
-ExecStart=${node} ${script} watch --daemon
+ExecStart=${node} ${script} ${args.join(' ')}
 Restart=always
 RestartSec=30
 ${vars.map(([k, v]) => `Environment=${k}=${v}`).join('\n')}
 
 [Install]
 WantedBy=default.target`,
-    hint: ['systemctl --user daemon-reload', 'systemctl --user enable --now fsh-watch.service', 'systemctl --user disable --now fsh-watch.service   # снять'],
+    hint: [...first, 'systemctl --user daemon-reload', `systemctl --user enable --now fsh-${unit}.service`, `systemctl --user disable --now fsh-${unit}.service   # снять`],
   };
 }
 
-export function cmdWatchInstall(ctx, { json } = {}) {
-  const unit = serviceText(ctx.cfg);
+export function cmdWatchInstall(ctx, { json } = {}, name = 'watch') {
+  const unit = serviceText(ctx.cfg, { unit: name });
   const result = { ok: true, file: unit.file, text: unit.text, hint: unit.hint };
   if (json) {
     console.log(JSON.stringify(result, null, 2));

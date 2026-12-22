@@ -300,6 +300,7 @@ export async function cmdQaBot(opts = {}, deps = {}) {
     cycles = Infinity,
     intervalMs = 3000,
     deployImpl = runQaDeploy,
+    beat = () => {},
   } = deps;
 
   const cfg = loadCfg(env, {});
@@ -616,6 +617,7 @@ export async function cmdQaBot(opts = {}, deps = {}) {
         await sleepImpl(5000);
         continue;
       }
+      beat();
       // since отдаёт и правки старых постов: берём только новые, не свои и не системные.
       posts = posts
         .filter((p) => p.create_at > since && p.user_id !== me.id && !p.type && !p.delete_at)

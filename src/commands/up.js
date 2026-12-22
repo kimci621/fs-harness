@@ -10,6 +10,7 @@ import { readSecret, envNames } from '../secrets.js';
 import { syncMainBranches } from '../branch-sync.js';
 import { STATE_ROOT, isPaused } from '../pause.js';
 import { intervalSecondsOf } from './mentions.js';
+import { upStatus } from '../alive.js';
 
 export const TOKEN_FILE = path.join(homedir(), '.tg_fs_harness_bot');
 export const BRANCH_SYNC_INTERVAL_MS = 60 * 60 * 1000;
@@ -80,6 +81,13 @@ function autoSecrets(readSecretImpl, env, log) {
   return out;
 }
 
+// Код выхода 1, если режим не запущен или процесс замолчал: команду можно звать из скрипта.
+export function cmdUpStatus({ json } = {}, deps = {}) {
+  const res = upStatus(deps);
+  console.log(json ? JSON.stringify(res, null, 2) : res.lines.join('\n'));
+  return res.ok ? 0 : 1;
+}
+
 export function cmdUp(opts = {}, deps = {}) {
   const {
     env = process.env,
@@ -100,6 +108,8 @@ export function cmdUp(opts = {}, deps = {}) {
     stateRoot = STATE_ROOT,
     isPausedImpl = isPaused,
     probeMentions,
+    // Отметка для fsh up status: кого запустили и когда.
+    beat = () => {},
   } = deps;
 
   const delays = delaysFromSeconds(restartBackoffSeconds);
@@ -145,6 +155,7 @@ export function cmdUp(opts = {}, deps = {}) {
     startedAt: now(),
     timer: null,
   }));
+  beat({ auto: Boolean(opts.auto), processes: commandList.map(([name]) => name) });
   log(`fsh up: ${children.map((c) => `${c.name} (pid ${c.proc.pid})`).join(', ')}. Ctrl+C — остановить.`);
 
   let stopping = false;

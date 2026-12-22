@@ -48,7 +48,8 @@ import { buildAgentGuide, cmdAgentGuide } from './commands/agent-guide.js';
 import { cmdConfig } from './config-cmd.js';
 import { CliError } from './errors.js';
 import { runSingle } from './locks.js';
-import { cmdUp } from './commands/up.js';
+import { cmdUp, cmdUpStatus } from './commands/up.js';
+import { mark } from './alive.js';
 import { getTelegramTarget, postTelegram } from './notify.js';
 import { cmdQaBot } from './commands/qa-bot.js';
 import { cmdMentions } from './commands/mentions.js';
@@ -420,7 +421,7 @@ export const COMMANDS = [
     run: (ctx, args, opts) => (args[0] === 'install'
       ? cmdWatchInstall(ctx, opts)
       : opts.daemon
-        ? runSingle('watch', () => cmdWatchDaemon(opts))
+        ? runSingle('watch', () => cmdWatchDaemon(opts, { beat: () => mark('watch') }))
         : withProject(ctx, () => cmdWatch(ctx, { json: opts.json }))),
   },
   {
@@ -550,37 +551,44 @@ export const COMMANDS = [
     description: 'Telegram-бот (long-polling): /mrs /watch /status /run и кнопки Approve/Revise/Reject. Запускать вручную или из юнита, как watch --daemon',
     example: 'fsh bot',
     // Демон ходит по конфигу сам; MCP-инструмента нет — бот и есть поверхность человека.
-    run: (ctx, args, opts) => runSingle('bot', () => cmdBot(opts)),
+    run: (ctx, args, opts) => runSingle('bot', () => cmdBot(opts, { beat: () => mark('bot') })),
   },
   {
     name: 'up',
-    usage: 'up [--auto] [--dry-run]',
-    description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; Ctrl+C гасит всё',
+    usage: 'up [install|status] [--auto] [--dry-run]',
+    description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; Ctrl+C гасит всё. install печатает юнит автозапуска для up --auto, status говорит, жив ли каждый процесс и что в очереди',
     example: 'fsh up',
-    run: (ctx, args, opts) => cmdUp(opts, {
-      branchRepos: ctx.cfg.branchSync.repos,
-      restartBackoffSeconds: ctx.cfg.mentions?.restartBackoffSeconds,
-      mentions: ctx.cfg.mentions,
-      // Живая проверка белого списка и сессии чата — только для --dry-run перед отъездом.
-      probeMentions: async (allowed) => {
-        const mm = ctx.mm();
-        const me = await mm.me();
-        const users = allowed.length ? await mm.usersByUsernames(allowed) : [];
-        const known = new Set(users.map((u) => u.username));
-        return { me, unknown: allowed.filter((n) => !known.has(n)) };
-      },
-      notify: async (text) => {
-        const t = getTelegramTarget(ctx.cfg);
-        if (t) await postTelegram(t, text);
-      },
-    }),
+    run: (ctx, args, opts) => {
+      if (args[0] === 'install') return cmdWatchInstall(ctx, opts, 'up');
+      if (args[0] === 'status') return cmdUpStatus(opts);
+      // Опечатка в подкоманде не должна поднимать второй комплект демонов.
+      if (args.length) throw new CliError(`Неизвестные аргументы up: ${args.join(' ')}. Есть install и status.`, 1, 'usage');
+      return cmdUp(opts, {
+        beat: (extra) => mark('up', extra),
+        branchRepos: ctx.cfg.branchSync.repos,
+        restartBackoffSeconds: ctx.cfg.mentions?.restartBackoffSeconds,
+        mentions: ctx.cfg.mentions,
+        // Живая проверка белого списка и сессии чата — только для --dry-run перед отъездом.
+        probeMentions: async (allowed) => {
+          const mm = ctx.mm();
+          const me = await mm.me();
+          const users = allowed.length ? await mm.usersByUsernames(allowed) : [];
+          const known = new Set(users.map((u) => u.username));
+          return { me, unknown: allowed.filter((n) => !known.has(n)) };
+        },
+        notify: async (text) => {
+          const t = getTelegramTarget(ctx.cfg);
+          if (t) await postTelegram(t, text);
+        },
+      });
+    },
   },
   {
     name: 'qa-bot',
     usage: 'qa-bot',
     description: 'Бот тестировщика в личке Mattermost: контекст задачи Jira, ответы по коду и флагам (агент только читает), тег при багах, деплой на dev',
     example: 'fsh qa-bot',
-    run: (ctx, args, opts) => runSingle('qa-bot', () => cmdQaBot(opts)),
+    run: (ctx, args, opts) => runSingle('qa-bot', () => cmdQaBot(opts, { beat: () => mark('qa-bot') })),
   },
   {
     name: 'mentions',
@@ -595,6 +603,7 @@ export const COMMANDS = [
     // и кнопок бота, руками её не зовут (нужен пост из чата).
     run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts, {
       auto: process.env.FS_HARNESS_AUTO === '1',
+      beat: () => mark('mentions'),
       notify: async (text) => {
         const t = getTelegramTarget(ctx.cfg);
         if (t) await postTelegram(t, text);
