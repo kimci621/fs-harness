@@ -6,7 +6,7 @@ import { enqueue, listJobs, removeJob, updateJob } from './queue.js';
 export const autoQueueRoot = (stateRoot) => path.join(stateRoot, 'auto-queue');
 
 // Полосы независимы: долгая задача не держит ни срочный фикс, ни ответ в чате, ни разбор MR.
-export const LANES = ['urgent', 'chat', 'mr', 'long'];
+export const LANES = ['urgent', 'chat', 'stand', 'mr', 'long'];
 
 // Дело живёт месяц: сделанное остаётся на диске отметкой, чтобы то же самое не взяли второй раз.
 const TTL_SECONDS = 30 * 86_400;

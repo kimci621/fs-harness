@@ -29,9 +29,9 @@ export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleep
           headers: {
             accept: 'application/json',
             ...(auth ? { authorization: `Bearer ${token}` } : {}),
-            ...(body ? { 'content-type': 'application/json' } : {}),
+            ...(body && !(body instanceof FormData) ? { 'content-type': 'application/json' } : {}),
           },
-          ...(body ? { body: JSON.stringify(body) } : {}),
+          ...(body ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
         });
       } catch (err) {
         lastErr = err;
@@ -111,8 +111,18 @@ export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleep
     usersByIds: (ids) => api('/users/ids', { method: 'POST', body: ids }),
 
     // rootId — ответ в тред; без него сообщение уходит в канал отдельным постом.
-    post: (channelId, message, { rootId = '' } = {}) =>
-      api('/posts', { method: 'POST', body: { channel_id: channelId, message, ...(rootId ? { root_id: rootId } : {}) } }),
+    // fileIds - файлы, загруженные через upload в этот же канал.
+    post: (channelId, message, { rootId = '', fileIds = [] } = {}) =>
+      api('/posts', { method: 'POST', body: { channel_id: channelId, message, ...(rootId ? { root_id: rootId } : {}), ...(fileIds.length ? { file_ids: fileIds } : {}) } }),
+
+    // Загрузить файл в канал, вернуть его id для post.
+    async upload(channelId, name, bytes) {
+      const form = new FormData();
+      form.append('channel_id', channelId);
+      form.append('files', new Blob([bytes]), name);
+      const res = await api('/files', { method: 'POST', body: form });
+      return res.file_infos[0].id;
+    },
 
     // Реакция на пост от своего имени; повторная та же реакция бэк не дублирует.
     react: (userId, postId, emojiName) =>

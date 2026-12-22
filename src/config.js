@@ -14,7 +14,7 @@ export const CONFIG_PATH = CONFIG_PATHS[1];
 
 export const configPath = () => CONFIG_PATHS.find(existsSync) ?? CONFIG_PATH;
 
-const PROJECT_DEFAULT = { repo: '', host: '', dir: '', agent: 'cc', buildJob: '', targetBranch: '', branchPattern: 'feature/{key}', checks: [], jira: { baseUrl: '', email: '', projectKey: '', componentField: 'Компонент', team: '' }, growthbook: { baseUrl: '', project: '', env: 'production' }, dict: { baseUrl: '' }, backend: null };
+const PROJECT_DEFAULT = { repo: '', host: '', dir: '', agent: 'cc', buildJob: '', targetBranch: '', branchPattern: 'feature/{key}', checks: [], jira: { baseUrl: '', email: '', projectKey: '', componentField: 'Компонент', team: '' }, growthbook: { baseUrl: '', project: '', env: 'production' }, dict: { baseUrl: '' }, backend: null, stand: { url: '', shots: '' } };
 
 export const DEFAULTS = {
   version: 2,
@@ -348,6 +348,8 @@ export function loadConfig(env = process.env, { project, file, cwd } = {}) {
     jira: p.jira,
     growthbook: { ...PROJECT_DEFAULT.growthbook, ...(p.growthbook || {}) },
     dict: { ...PROJECT_DEFAULT.dict, ...(p.dict || {}) },
+    // Адрес стенда ({n} - номер, у первого пусто) и команда снимков: пусто - после выкладки не снимаем.
+    stand: { ...PROJECT_DEFAULT.stand, ...(p.stand || {}) },
     agentArgs: { ...DEFAULTS.agentArgs, ...(v2.agentArgs || {}) },
     agents: { ...DEFAULTS.agents, ...(v2.agents || {}) },
     workspace: {

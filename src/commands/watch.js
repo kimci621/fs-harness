@@ -22,6 +22,7 @@ import { ciJob, mrWork, remindJob } from '../auto-mr.js';
 import { epicJob, epicWork, readEpics } from '../epics.js';
 import { pollJira } from '../auto-jira.js';
 import { fixJob, pickTasks, taskJob } from '../auto-task.js';
+import { deployJob } from '../auto-deploy.js';
 
 const BOT_STATE_ROOT = path.join(homedir(), '.local', 'state', 'fs-harness');
 
@@ -220,7 +221,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   const runner = forceResolve ? createRunner({
     stateRoot, loadCfg, env, makeCtx, say, now, signal: ac.signal,
     log: (m) => log(`${stamp()} ${m}`),
-    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, epic: epicJob, task: taskJob, fix: fixJob, ...deps.handlers },
+    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, epic: epicJob, task: taskJob, fix: fixJob, deploy: deployJob, ...deps.handlers },
     retryButtons: (cfg, job) => (job.kind === 'mr' && (cfg.telegram?.allowed_user_ids ?? []).length
       ? fixButtons(job.iid, issueFixButton(stateRoot, { project: cfg.activeProject ?? '', repo: cfg.repo, iid: job.iid }), '🔁 Повторить')
       : undefined),

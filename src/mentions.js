@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { CliError } from './errors.js';
 import { STATE_ROOT, isPaused } from './pause.js';
 import { ISSUE_KEY } from './jira.js';
 import { renderTemplate } from './prompts.js';
@@ -290,6 +291,19 @@ export async function handleMention(post, intent, deps) {
     if (!query) {
       await reply('Не понял, что катить: назови ветку или задачу.');
       return { action: 'deploy-unclear', replied: true };
+    }
+    // Выкладка идёт до получаса: без владельца её ведёт очередь, а слушатель читает чат дальше.
+    if (putWork) {
+      const project = intent.backend ? cfg.backend?.name : cfg.activeProject;
+      if (!project) throw new CliError('У активного проекта не задан бэкенд (projects.<имя>.backend в конфиге).', 1, 'config_invalid');
+      // Классификатор ставит слот 1, когда его не назвали: верим единице, только если она есть в тексте.
+      const named = intent.slot > 1 || /(dev|дев|стенд|слот)[а-яё]*[\s№#-]*1(?!\d)/i.test(post.message ?? '');
+      putWork({
+        key: `deploy:${post.id}`, kind: 'deploy', lane: 'stand', project, query, slot: named ? intent.slot : null, backend: intent.backend === true,
+        title: `Выкладка ${query}`, chat: chatRef(post),
+      });
+      await mm.react(me.id, post.id, 'eyes');
+      return { action: 'deploy', replied: false };
     }
     const label = intent.backend ? 'бэкенд' : 'фронт';
     try {
