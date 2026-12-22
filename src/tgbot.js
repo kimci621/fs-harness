@@ -27,6 +27,9 @@ export function stripHtml(str = '') {
   return String(str).replace(/<[^>]*>/g, '');
 }
 
+// Предел Telegram. Длиннее - отказ целиком, поэтому хвост режем. Разрезанный тег чинит фолбэк без разметки.
+const fit = (text) => truncate(String(text), 4096);
+
 export async function tgCall(token, method, body = {}, { fetchImpl = fetch, signal } = {}) {
   let res;
   try {
@@ -59,13 +62,13 @@ export function getUpdates(token, { offset, timeout = 25, fetchImpl = fetch, sig
 }
 
 export async function sendButtons(token, chatId, text, buttons, { fetchImpl = fetch, signal, parseMode = 'HTML' } = {}) {
-  const body = { chat_id: chatId, text, reply_markup: { inline_keyboard: buttons } };
+  const body = { chat_id: chatId, text: fit(text), reply_markup: { inline_keyboard: buttons } };
   if (parseMode) body.parse_mode = parseMode;
   try {
     return await tgCall(token, 'sendMessage', body, { fetchImpl, signal });
   } catch (err) {
     if (parseMode && /can't parse entities/i.test(err.message)) {
-      const fallbackBody = { chat_id: chatId, text: stripHtml(text), reply_markup: { inline_keyboard: buttons } };
+      const fallbackBody = { chat_id: chatId, text: fit(stripHtml(text)), reply_markup: { inline_keyboard: buttons } };
       return await tgCall(token, 'sendMessage', fallbackBody, { fetchImpl, signal });
     }
     throw err;
@@ -81,13 +84,13 @@ export function editMessageReplyMarkup(token, chatId, messageId, { reply_markup 
 }
 
 export async function sendMessage(token, chatId, text, { fetchImpl = fetch, signal, parseMode = 'HTML' } = {}) {
-  const body = { chat_id: chatId, text };
+  const body = { chat_id: chatId, text: fit(text) };
   if (parseMode) body.parse_mode = parseMode;
   try {
     return await tgCall(token, 'sendMessage', body, { fetchImpl, signal });
   } catch (err) {
     if (parseMode && /can't parse entities/i.test(err.message)) {
-      return await tgCall(token, 'sendMessage', { chat_id: chatId, text: stripHtml(text) }, { fetchImpl, signal });
+      return await tgCall(token, 'sendMessage', { chat_id: chatId, text: fit(stripHtml(text)) }, { fetchImpl, signal });
     }
     throw err;
   }

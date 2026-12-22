@@ -81,7 +81,7 @@ export const askByMessage = (stateRoot, chatId, messageId) => listAsks(stateRoot
 
 // Текст и кнопки для Telegram: варианты целиком в тексте, на кнопке - начало.
 export function askMessage(ask) {
-  const lines = [`❓ ${ask.title ? `<b>${escapeHtml(ask.title)}</b>\n` : ''}${escapeHtml(ask.text)}`];
+  const lines = [`❓ ${ask.title ? `<b>${escapeHtml(ask.title)}</b>\n` : ''}${escapeHtml(truncate(ask.text, 3000))}`];
   if (ask.options.length) lines.push(ask.options.map((o, i) => `${i + 1}. ${escapeHtml(o)}`).join('\n'));
   const how = ask.options.length ? 'Нажми кнопку или ответь на это сообщение своим текстом.' : 'Ответь на это сообщение текстом.';
   lines.push(`${how} ${ask.default == null ? `Жду до ${when(ask.expires_at)}.` : `Не ответишь до ${when(ask.expires_at)} - беру ${ask.default + 1}.`}`);
