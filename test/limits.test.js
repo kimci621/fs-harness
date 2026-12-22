@@ -96,6 +96,21 @@ test('агент: месячный лимит opencode узнан', async () => 
   await assert.rejects(() => spawnSession(session(spawn, { agent: 'opencode' }), 'x'), (e) => e.code === 'agent_rate_limited' && e.retry_after === 6 * 3600);
 });
 
+test('агент упал, а говорил про rate limit в коде: это сбой, а не лимит подписки', async () => {
+  const died = (text, result = null) => () => {
+    const events = createEventStream();
+    const say = (o) => events.push({ t: 'log', stream: 'stdout', text: JSON.stringify(o) });
+    say({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+    if (result) say({ type: 'result', subtype: 'success', is_error: false, result });
+    return { events, result: Promise.resolve({ ok: false, code: 1 }), abort: () => {} };
+  };
+  const code = (spawn) => spawnSession(session(spawn), 'x').then(() => 'ok', (e) => e.code);
+  assert.equal(await code(died('Правлю rate limit на бэке, ответ 429 Too Many Requests')), 'agent_failed');
+  assert.equal(await code(died('Готово', 'Добавил обработку rate limit')), 'agent_failed');
+  assert.equal(await code(died(WEEKLY)), 'agent_rate_limited', 'поток оборвался на словах о лимите подписки');
+  assert.equal(isLimitText('TypeError at src/api.js:429:12'), false);
+});
+
 test('агент: ответ про лимиты при успехе лимитом не считается', async () => {
   const spawn = () => {
     const events = createEventStream();

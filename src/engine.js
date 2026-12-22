@@ -23,7 +23,7 @@ import { fmtDuration, hhmmss } from './format.js';
 import { getTelegramTarget, postTelegram, runMessage } from './notify.js';
 import { approvalNonce, sendApprovalRequest } from './tgbot.js';
 import { CliError } from './errors.js';
-import { assertNoLimit, isLimitText, limitError, limitKey, limitLine, limitUntil, rememberLimit } from './limits.js';
+import { assertNoLimit, isLimitText, isPlanLimit, limitError, limitKey, limitLine, limitUntil, rememberLimit } from './limits.js';
 
 export { ISOLATION_MODES };
 export const JUDGE_GATES = ['pre-push', 'advisory', 'none'];
@@ -184,7 +184,8 @@ export async function spawnSession(x, text, { resume = false, agentName, session
     if (sessionKey === 'main') x.sessionId = x.sessions.main ?? null;
     const how = done.signal ? `прерван (${done.signal})` : agentError ? `ответил ошибкой: ${agentError}` : `завершился с кодом ${done.code}`;
     const where = ws?.created ? `\nWorktree сохранён: ${ws.dir}` : '';
-    const combined = [...errOut, ...out, resultText ?? '', lastActivity].join('\n');
+    // Своими словами агент пишет и про rate limit в чужом коде: из них верим только отказу подписки.
+    const combined = [...errOut, ...out, limitResult ? resultText : '', isPlanLimit(lastActivity) ? lastActivity : ''].join('\n');
     if (isLimitText(combined)) {
       const err = limitError(`Агент ${agent.name} упёрся в лимит провайдера: ${limitLine(combined)}.${where}`, combined, 'agent_rate_limited');
       if (x.opts?.limitsRoot) rememberLimit(limitKey(x.opts.cfg, agent.name), { until: err.limit_until, text: limitLine(combined) }, { root: x.opts.limitsRoot });

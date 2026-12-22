@@ -6,9 +6,12 @@ import { CliError } from './errors.js';
 
 // Лимит провайдера: узнать по тексту, посчитать время сброса и помнить его между процессами.
 // Без этого каждый следующий ран упирался в тот же лимит и сгорал впустую.
-const LIMIT_RE = /hit your (?:[\w-]+ )?limit|usage limit reached|rate[ _-]?limit|too many requests|(?<!\w)429(?!\w)|(?<!\w)overloaded/i;
+const PLAN_RE = /hit your (?:[\w-]+ )?limit|usage limit reached/i;
+// 429 после «файл.js:» - номер строки, а не код ответа.
+const LIMIT_RE = /rate[ _-]?limit|too many requests|(?<!\w|\.\w+:)429(?!\w)|(?<!\w)overloaded/i;
 
-export const isLimitText = (text) => LIMIT_RE.test(String(text ?? ''));
+export const isPlanLimit = (text) => PLAN_RE.test(String(text ?? ''));
+export const isLimitText = (text) => isPlanLimit(text) || LIMIT_RE.test(String(text ?? ''));
 
 // Строка с лимитом из всего вывода: в сообщение человеку нужна она, а не весь поток.
 export const limitLine = (text) => (String(text ?? '').split('\n').find(isLimitText) ?? '').replace(/^💬\s*/, '').trim().slice(0, 200);
