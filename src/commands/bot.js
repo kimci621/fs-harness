@@ -22,6 +22,8 @@ import {
   findFixButton, issueFixButton, fixButtons, sendButtons, formatResolveAllTelegram, BOT_COMMANDS, tgCall,
 } from '../tgbot.js';
 import { cmdResolveAll } from './resolve-all.js';
+import { answerAsk, askByMessage } from '../asks.js';
+import { patchJob } from '../auto-queue.js';
 import { runQaDeploy } from './qa-bot.js';
 import { listLocks, lockKey } from '../locks.js';
 import { cmdMRS, anyFilter } from './mrs.js';
@@ -199,11 +201,29 @@ async function handleOne(u, d) {
     return;
   }
 
+  if (parsed.kind === 'reply' || parsed.cmd === 'ask') {
+    await runAskAnswer(parsed, d);
+    return;
+  }
   if (parsed.cmd === 'fix') {
     await runFixCallback(parsed, d);
     return;
   }
   await runCallback(parsed, { c, t, sayTo, fire, publish, revise, runsDir, fetchImpl, log, makeCtx: d.makeCtx });
+}
+
+// Ответ на вопрос автономной работы: кнопкой или текстом в ответ на сообщение.
+async function runAskAnswer(p, { t, sayTo, fetchImpl, stateRoot, now }) {
+  const byButton = p.kind === 'callback';
+  const id = byButton ? p.askId : askByMessage(stateRoot, p.chatId, p.replyTo)?.id;
+  if (!id) return; // ответили на обычное сообщение бота - это не нам
+  const ask = answerAsk(stateRoot, id, byButton ? { option: p.option } : { text: p.text }, { now: now() });
+  if (byButton) await answerCallbackQuery(t.token, p.callbackId, { text: ask ? 'Принято' : 'Уже решено', fetchImpl }).catch(() => {});
+  if (!ask) return byButton ? undefined : sayTo(p.chatId, 'Этот вопрос уже закрыт.');
+  // Дело ждало ответа: будим его сразу, а не на сроке вопроса.
+  if (ask.job) patchJob(stateRoot, ask.job, { next_at: now() });
+  if (ask.message_id) await editMessageReplyMarkup(t.token, p.chatId, ask.message_id, { fetchImpl }).catch(() => {});
+  await sayTo(p.chatId, `👌 ${escapeHtml(ask.answer)}`);
 }
 
 // Кнопка watcher «Обновить и разобрать»: resolve-all по одному MR в фоне, итог — отдельным сообщением.

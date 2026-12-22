@@ -142,12 +142,13 @@ export function handleUpdate(u, { cfg }) {
     const cq = u.callback_query;
     if (!isAllowed(cfg, cq.from?.id)) return { kind: 'ignored' };
     const parts = String(cq.data ?? '').split(':');
-    if (parts.length !== 3 || !['appr', 'rev', 'rej', 'fix'].includes(parts[0])) return { kind: 'ignored' };
+    if (parts.length !== 3 || !['appr', 'rev', 'rej', 'fix', 'ask'].includes(parts[0])) return { kind: 'ignored' };
     return {
       kind: 'callback',
       cmd: parts[0],
-      // fix:<iid>:<nonce> — кнопка watcher «Обновить и разобрать», остальные несут id рана.
-      ...(parts[0] === 'fix' ? { iid: Number(parts[1]) } : { runId: parts[1] }),
+      // fix:<iid>:<nonce> — кнопка watcher «Обновить и разобрать», ask:<id вопроса>:<номер варианта>,
+      // остальные несут id рана.
+      ...(parts[0] === 'fix' ? { iid: Number(parts[1]) } : parts[0] === 'ask' ? { askId: parts[1], option: Number(parts[2]) } : { runId: parts[1] }),
       nonce: parts[2],
       chatId: cq.message?.chat?.id ?? null,
       messageId: cq.message?.message_id ?? null,
@@ -166,6 +167,10 @@ export function handleUpdate(u, { cfg }) {
       chatId: u.message.chat?.id ?? null,
       fromId: u.message.from?.id,
     };
+  }
+  // Ответ на сообщение бота: свой текст вместо кнопки под вопросом.
+  if (typeof text === 'string' && u.message.reply_to_message && isAllowed(cfg, u.message.from?.id)) {
+    return { kind: 'reply', text: text.trim(), replyTo: u.message.reply_to_message.message_id, chatId: u.message.chat?.id ?? null, fromId: u.message.from?.id };
   }
   return { kind: 'ignored' };
 }

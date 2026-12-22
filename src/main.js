@@ -58,7 +58,9 @@ const FLAGS_USAGE = `Флаги:
   --file <путь|->         В jira field/create/comment, mr reply, mm edit: текст из файла или stdin
   --env <окружение>       В growthbook: окружение флага (дефолт growthbook.env)
   --type <тип>            В growthbook create: тип значения (boolean, string, number, json)
-  --default <значение>    В growthbook create: дефолтное значение флага
+  --default <значение>    В growthbook create: дефолтное значение флага; в question: номер варианта, если не ответят
+  --option "<вариант>"    В question: вариант ответа кнопкой, флаг можно повторять
+  --hours <N>             В question: сколько часов ждать ответа (дефолт 24)
   --check                 В init: сверить скилл в проекте с реестром, ничего не писать
   --resolved / --open     В mr-comments: только решённые / нерешённые треды
   --sizes                 В worktrees: считать размер каталогов на диске
@@ -260,6 +262,8 @@ function parseArgs(argv) {
     else if (a === '--env') opts.env = av[++i];
     else if (a === '--type') opts.type = av[++i];
     else if (a === '--default') opts.default = av[++i];
+    else if (a === '--option') (opts.option ??= []).push(av[++i]);
+    else if (a === '--hours') opts.hours = Number(av[++i]);
     else if (a === '--check') opts.check = true;
     else if (a === '--assignee') opts.assignee = av[++i];
     else if (a === '--sprint') opts.sprint = av[++i];

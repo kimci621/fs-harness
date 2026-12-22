@@ -1,4 +1,5 @@
 import { failJob, finishJob, nextJob } from './auto-queue.js';
+import { askOwner } from './asks.js';
 import { escapeHtml } from './tgbot.js';
 
 const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
@@ -6,6 +7,7 @@ export const hhmm = (ms) => new Date(ms).toLocaleString('ru-RU', { day: '2-digit
 
 // Разбор очереди автономного режима: полосы независимы, внутри полосы дела идут по одному.
 // handlers: вид дела → async (job, api) → { text?, buttons? }; исключение - сбой дела.
+// api.ask - вопрос владельцу: вернёт ответ или отложит дело до ответа.
 export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined }) {
   const lanes = new Map();
   // О паузе из-за лимита говорим один раз на срок, а не на каждое дело.
@@ -22,8 +24,14 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     }
     if (cfg.watch?.enabled === false) return void failJob(stateRoot, job, { code: 'project_off', message: 'проект выключен', postpone: true }, { now: now() });
     log(`${cfg.repo}: дело ${job.key}…`);
+    const ask = (q) => askOwner(
+      stateRoot,
+      { title: job.title, ...q, key: `${job.key}#${q.key}`, job: job.key },
+      (text, buttons) => say(cfg, text, buttons),
+      { now: now() },
+    );
     try {
-      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal, stateRoot, now, log })) ?? {};
+      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal, stateRoot, now, log, ask })) ?? {};
       if (signal.aborted) return;
       finishJob(stateRoot, job, { now: now(), result: res.result ?? null });
       if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
@@ -33,7 +41,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       const limited = LIMIT_CODES.has(err.code);
       if (limited) err.postpone = true;
       const { attempts, next_at, tell } = failJob(stateRoot, job, err, { now: now() });
-      log(`${cfg.repo}: дело ${job.key} не вышло (${err.code ?? 'failed'}: ${String(err.message).split('\n')[0]}), снова ${hhmm(next_at)}`);
+      log(`${cfg.repo}: дело ${job.key} ${err.postpone ? 'ждёт' : 'не вышло'} (${err.code ?? 'failed'}: ${String(err.message).split('\n')[0]}), снова ${hhmm(next_at)}`);
       const limitKey = `${err.code}:${hhmm(next_at)}`;
       let text = null;
       if (limited && !toldLimits.has(limitKey)) {

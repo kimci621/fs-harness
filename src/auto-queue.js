@@ -5,6 +5,9 @@ import { enqueue, listJobs, removeJob, updateJob } from './queue.js';
 // Кладут опрос MR, слушатель чата и опрос Jira, разбирает только watch --daemon --auto-resolve.
 export const autoQueueRoot = (stateRoot) => path.join(stateRoot, 'auto-queue');
 
+// Полосы независимы: долгая задача не держит ни срочный фикс, ни ответ в чате, ни разбор MR.
+export const LANES = ['urgent', 'chat', 'mr', 'long'];
+
 // Дело живёт месяц: сделанное остаётся на диске отметкой, чтобы то же самое не взяли второй раз.
 const TTL_SECONDS = 30 * 86_400;
 const MIN = 60_000;

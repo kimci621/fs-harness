@@ -24,6 +24,7 @@ import { cmdFlow } from './commands/flow.js';
 import { cmdInit, cmdInitEverywhere } from './commands/init.js';
 import { cmdWatch, cmdWatchDaemon, cmdWatchInstall } from './commands/watch.js';
 import { cmdWait, renderWait } from './waits.js';
+import { cmdQuestion } from './commands/question.js';
 import { cmdQueue } from './commands/queue.js';
 import { cmdWorktrees } from './commands/worktrees.js';
 import { cmdWorker } from './commands/worker.js';
@@ -432,6 +433,14 @@ export const COMMANDS = [
       else renderWait(r);
       return r;
     },
+  },
+  {
+    name: 'question',
+    usage: 'question "<вопрос>" [--option "<вариант>" …] [--default <номер варианта>] [--hours <часов>]',
+    description: 'Спросить владельца в Telegram и дождаться ответа: варианты кнопками или свой текст ответом на сообщение. Срок вышел - берётся вариант --default, без него ошибка no_answer. Ответ печатается в stdout. Кнопки слушает fsh bot (fsh up)',
+    example: 'fsh question "Показывать баннер гостям?" --option "Да" --option "Нет" --default 2 --hours 4',
+    // Без MCP: вызов висит до ответа человека, часами.
+    run: (ctx, args, opts) => cmdQuestion(ctx, args, opts),
   },
   {
     name: 'queue',

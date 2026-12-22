@@ -14,7 +14,7 @@ import { createCtx } from '../registry.js';
 import { listAuto, advanceTask } from '../auto.js';
 import { CliError } from '../errors.js';
 import { runWaits } from '../waits.js';
-import { putJob } from '../auto-queue.js';
+import { LANES, putJob } from '../auto-queue.js';
 import { createRunner } from '../auto-runner.js';
 import { resolveMrJob } from '../auto-jobs.js';
 
@@ -139,8 +139,8 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   const say = deps.sayImpl || (async (cfg, text, buttons) => {
     const t = getTelegramTarget(cfg);
     if (!t) return;
-    if (buttons) await sendButtons(t.token, t.chatId, text, buttons);
-    else await sendMessage(t.token, t.chatId, text);
+    if (buttons) return sendButtons(t.token, t.chatId, text, buttons);
+    return sendMessage(t.token, t.chatId, text);
   });
   const schedule = deps.schedule || ((fn, ms) => {
     const t = setTimeout(fn, ms);
@@ -355,7 +355,11 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           }
         }
       }
-      runner?.kick('mr');
+      // Срочное, ответ владельца и повтор по сроку не ждут следующего опроса GitLab.
+      if (runner) {
+        LANES.forEach((lane) => runner.kick(lane));
+        waitSec = Math.min(waitSec, 10);
+      }
       // Ожидания ответов (fsh wait) — тем же процессом, раз в 5 минут.
       if (!stopped && now() - lastWaits >= 300_000) {
         lastWaits = now();
