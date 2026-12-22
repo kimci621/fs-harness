@@ -45,6 +45,6 @@ export function runChecks(commands, cwd, { say = () => {}, tailLines = 15, timeo
 // «проверки прогнаны и зелёные» и «проверок нет — их некому было запускать».
 export function checksFact(commands, depsAvailable) {
   if (!commands.length) return 'не настроены (projects.<имя>.checks в конфиге)';
-  if (!depsAvailable) return 'не прогонялись: в worktree нет node_modules';
+  if (!depsAvailable) return 'не прогонялись: в worktree нет node_modules или vendor';
   return null;
 }

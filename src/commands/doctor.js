@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { createGlab } from '../glab.js';
 import { createJira } from '../jira.js';
@@ -193,6 +194,7 @@ export async function cmdDoctor({ repo, host, projectDir, json, asObject, comman
       env: process.env,
       ...readPause(),
       pmsetOut: tryExec('pmset', ['-g']),
+      missingSkills: ['my-mr-review', 'task-intake'].filter((n) => !existsSync(path.join(homedir(), '.claude', 'skills', n, 'SKILL.md'))),
     })) checks.push(c);
   }
 
@@ -231,7 +233,7 @@ export function mattermostCheck({ cfg = {}, token = null, me = null, error = nul
 
 // Готовность к автономной неделе. Чистая функция: всё, что надо спросить у системы
 // (pmset, стоп-файл, env), приходит аргументами — так это проверяемо тестом.
-export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pauseError = null, pmsetOut = null, now = new Date(), readSecretImpl = readSecret }) {
+export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pauseError = null, pmsetOut = null, now = new Date(), readSecretImpl = readSecret, missingSkills = null }) {
   const checks = [];
   const add = (name, ok, detail, critical = false) => checks.push({ name, ok, critical, detail });
   const cfgs = [cfg, ...projectCfgs];
@@ -286,6 +288,21 @@ export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, p
   add('авто: контакт', Boolean(m.fallbackContact), m.fallbackContact
     ? `mentions.fallbackContact: ${m.fallbackContact}`
     : 'mentions.fallbackContact не задан — в отказе некого звать вместо себя');
+
+  // Без проверок правка агента уходит в MR по одному слову судьи. Не запрещаем, но говорим.
+  const unchecked = projectCfgs.filter((c) => c.watch?.enabled !== false && !c.checks?.length).map((c) => c.activeProject);
+  if (projectCfgs.length) {
+    add('авто: проверки', !unchecked.length, unchecked.length
+      ? `projects.<имя>.checks пуст у ${unchecked.join(', ')} — правки там уйдут в MR без тестов и линта`
+      : 'у каждого проекта есть свои проверки');
+  }
+  const picking = projectCfgs.filter((c) => c.auto?.tasks).map((c) => c.activeProject);
+  if (projectCfgs.length) add('авто: новые задачи', true, picking.length ? `беру сам в ${picking.join(', ')}, фильтр auto.tasks` : 'сам не беру: фильтр auto.tasks не задан');
+  if (missingSkills) {
+    add('авто: скиллы', !missingSkills.length, missingSkills.length
+      ? `нет в ~/.claude/skills: ${missingSkills.join(', ')} — без них не будет ревью чужих MR и приёма задач`
+      : 'my-mr-review и task-intake на месте');
+  }
 
   // Дата сравнивается с местной, а не с UTC: в MSK последний день отпуска иначе живёт лишние три часа.
   const today = localDay(now);

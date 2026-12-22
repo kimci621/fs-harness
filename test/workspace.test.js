@@ -76,6 +76,30 @@ test('deps_available: разошедшийся lock-файл закрывает 
   }
 });
 
+test('PHP-проект: vendor копией, а не ссылкой; чужой composer.lock закрывает проверки', async () => {
+  const php = path.join(root, 'php');
+  git(['init', '--bare', '-b', 'main', path.join(root, 'php.git')], root);
+  git(['clone', path.join(root, 'php.git'), php], root);
+  writeFileSync(path.join(php, '.gitignore'), 'vendor/\n');
+  writeFileSync(path.join(php, 'composer.lock'), '{"v":1}\n');
+  mkdirSync(path.join(php, 'vendor', 'bin'), { recursive: true });
+  writeFileSync(path.join(php, 'vendor', 'autoload.php'), '<?php\n');
+  git(['add', '.gitignore', 'composer.lock'], php);
+  git(['commit', '-m', 'база'], php);
+  git(['push', 'origin', 'main'], php);
+  for (const strategy of ['clone', 'link']) {
+    const ws = await acquireWorkspace({ mode: 'ephemeral-worktree', action: 'threads', project: php, ref: 'main', key: strategy, root: wtRoot, deps: { strategy } });
+    assert.equal(ws.deps.available, true);
+    assert.ok(existsSync(path.join(ws.dir, 'vendor', 'autoload.php')));
+    assert.equal(lstatSync(path.join(ws.dir, 'vendor')).isSymbolicLink(), false);
+    ws.cleanup(false);
+  }
+  writeFileSync(path.join(php, 'composer.lock'), '{"v":2}\n');
+  const ws = await acquireWorkspace({ mode: 'ephemeral-worktree', action: 'threads', project: php, ref: 'main', key: 'x', root: wtRoot, deps: { strategy: 'clone' } });
+  assert.equal(ws.deps.available, false);
+  ws.cleanup(false);
+});
+
 test('deps strategy none: зависимости не переносятся и это не ошибка', async () => {
   const ws = await acquireWorkspace({
     mode: 'ephemeral-worktree', action: 'conflict', project, ref: 'main', key: '9',

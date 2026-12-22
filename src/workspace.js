@@ -201,36 +201,46 @@ function formatRules(dir, files, onEvent) {
   }
 }
 
-// node_modules в worktree. cp -Rc — APFS clonefile: секунды и ноль байт, при этом
+// Зависимости проекта, которых нет в git: каталог и lock-файл, по которому он собран.
+const DEPS = [['node_modules', 'package-lock.json'], ['vendor', 'composer.lock']];
+
+// node_modules и vendor в worktree. cp -Rc — APFS clonefile: секунды и ноль байт, при этом
 // полная изоляция (общий .cache не мешает параллельным ранам).
 function provideDeps(strategy, project, dir, onEvent) {
   if (!DEPS_STRATEGIES.includes(strategy)) throw new CliError(`Неизвестная стратегия deps "${strategy}". Допустимо: ${DEPS_STRATEGIES.join(', ')}.`, 1, 'config_invalid');
-  const src = path.join(project, 'node_modules');
+  const have = DEPS.filter(([name, lock]) => existsSync(path.join(project, name)) && (name === 'node_modules' || existsSync(path.join(project, lock)))).map(([name]) => name);
   if (strategy === 'none') return { available: false, strategy, reason: 'strategy: none' };
-  if (strategy !== 'install' && !existsSync(src)) return { available: false, strategy, reason: 'в основном чекауте нет node_modules' };
+  if (strategy !== 'install' && !have.length) return { available: false, strategy, reason: 'в основном чекауте нет node_modules' };
 
-  const dest = path.join(dir, 'node_modules');
   try {
-    if (strategy === 'link') symlinkSync(src, dest);
-    else if (strategy === 'install') execFileSync('npm', ['ci', '--prefer-offline'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-    else execFileSync('cp', ['-Rc', src, dest], { stdio: ['ignore', 'pipe', 'pipe'] });
+    if (strategy === 'install') execFileSync('npm', ['ci', '--prefer-offline'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    else {
+      for (const name of have) {
+        const [src, dest] = [path.join(project, name), path.join(dir, name)];
+        // vendor лежит в git: он уже в копии, повторный cp вложил бы его сам в себя.
+        if (name === 'vendor' && existsSync(dest)) continue;
+        // vendor ссылкой нельзя: автозагрузчик PHP ушёл бы по ней в код основного чекаута.
+        if (strategy === 'link' && name !== 'vendor') symlinkSync(src, dest);
+        else execFileSync('cp', ['-Rc', src, dest], { stdio: ['ignore', 'pipe', 'pipe'] });
+      }
+    }
     return { available: true, strategy };
   } catch (err) {
     // Не падаем: без зависимостей агент просто не гоняет линт, и об этом ему говорит промпт.
     const reason = String(err.stderr || err.message).trim().split('\n')[0];
-    onEvent(`⚠ node_modules не перенесены (${strategy}): ${reason}. Линт и тесты агенту будут запрещены.`);
+    onEvent(`⚠ Зависимости не перенесены (${strategy}): ${reason}. Линт и тесты агенту будут запрещены.`);
     return { available: false, strategy, reason };
   }
 }
 
-// Зависимости годны, только если lock-файл ветки совпал с основным чекаутом.
+// Зависимости годны, только если lock-файлы ветки совпали с основным чекаутом.
 function lockMatches(git, project, dir) {
-  const hash = (cwd) => {
+  const hash = (cwd, lock) => {
     try {
-      return git(['hash-object', 'package-lock.json'], cwd);
+      return git(['hash-object', lock], cwd);
     } catch {
       return null; // нет lock-файла — сравнивать нечего
     }
   };
-  return hash(project) === hash(dir);
+  return DEPS.every(([, lock]) => hash(project, lock) === hash(dir, lock));
 }

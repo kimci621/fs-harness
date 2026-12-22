@@ -217,3 +217,16 @@ test('--auto: ключа нет нигде — критичный провал �
   assert.match(secrets.detail, /ключей нет нигде: .*mattermost/);
   assert.match(secrets.detail, /jira/);
 });
+
+test('--auto: проект без проверок, новые задачи и скиллы владельца видно до отъезда', () => {
+  const p = (activeProject, more = {}) => ({ ...cfgAuto, activeProject, checks: ['npm test'], ...more });
+  const bad = autoReadiness({ ...base, projectCfgs: [p('front'), p('api', { checks: [] }), p('old', { checks: [], watch: { enabled: false } })], missingSkills: ['task-intake'] });
+  assert.deepEqual([pick(bad, 'авто: проверки').ok, pick(bad, 'авто: проверки').critical], [false, false]);
+  assert.match(pick(bad, 'авто: проверки').detail, /пуст у api —/);
+  assert.match(pick(bad, 'авто: новые задачи').detail, /сам не беру/);
+  assert.match(pick(bad, 'авто: скиллы').detail, /task-intake/);
+
+  const good = autoReadiness({ ...base, projectCfgs: [p('front', { auto: { tasks: 'status = X' } })], missingSkills: [] });
+  assert.deepEqual(good.filter((c) => !c.ok), []);
+  assert.match(pick(good, 'авто: новые задачи').detail, /беру сам в front/);
+});
