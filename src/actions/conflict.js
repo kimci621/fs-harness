@@ -283,6 +283,9 @@ export const conflictAction = {
       };
     },
 
+    // Мерж самого fsh своего кода не несёт, ревьюить нечего. Работу агента - как в threads и ci-fix.
+    gates: ({ target: mr, mechanical }) => (mechanical ? null : { branch: mr.source_branch, about: `MR: ${mr.web_url}, цель ${mr.target_branch}.` }),
+
     // Единственное место, где происходит push. Зовётся только после approve.
     async publish({ ctx, opts, target: mr, ws, facts, say }) {
       const { g, repo } = ctx;

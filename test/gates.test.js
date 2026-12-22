@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { runAction } from '../src/engine.js';
+import { conflictAction } from '../src/actions/conflict.js';
+import { runAction, runActionCLI } from '../src/engine.js';
 import { redGates } from '../src/gates.js';
 import { acquireWorkspace, makeGit } from '../src/workspace.js';
 
@@ -195,5 +196,47 @@ test('файл владельца, который агент добавил в �
     const seen = [];
     await assert.rejects(autoRun(seen, {}, script(name, body)).result, (e) => e.code === 'rules_committed' && /CLAUDE\.local\.md/.test(e.message), name);
     assert.deepEqual(seen, [], name);
+  }
+});
+
+test('конфликт: решение агента проходит проверки владельца, чистый мерж - нет', async () => {
+  // Коллега положил в git файл, который у владельца лежит мимо git: это не утечка.
+  const mate = path.join(root, 'mate');
+  git(['clone', '-q', path.join(root, 'origin.git'), mate], root);
+  const branch = (name, from, file, text) => { git(['checkout', '-qb', name, from], mate); put(mate, file, text); git(['add', '-f', file], mate); git(['commit', '-qm', name], mate); };
+  branch('both', 'origin/dev', 'f.txt', 'ветка\n');
+  branch('clean', 'origin/dev', 'new.txt', 'ветка\n');
+  branch('epic', 'origin/dev', 'f.txt', 'эпик\n');
+  put(mate, '.claude/local.yaml', 'b: 2\n');
+  git(['add', '-f', '.claude/local.yaml'], mate);
+  git(['commit', '-qm', 'настройки в git'], mate);
+  git(['push', '-q', 'origin', 'both', 'clean', 'epic'], mate);
+
+  const job = { id: 5, name: 'build_image', stage: 'build', status: 'success', web_url: 'u' };
+  const resolve = script('resolve', 'git merge -q origin/epic; echo обе > f.txt; git add f.txt; git commit -qm merge');
+  const run = async (source_branch) => {
+    const seen = [];
+    const g = {
+      getMR: async () => ({ iid: 7, title: 't', web_url: 'https://gl/7', sha: 'x', source_branch, target_branch: 'epic', head_pipeline: null }),
+      createMRPipeline: async () => ({ id: 9, status: 'created', web_url: 'u' }), getPipeline: async () => ({ id: 9, status: 'success', web_url: 'u' }),
+      getJobs: async () => [job], getJob: async () => job, playJob: async () => job, retryJob: async () => job,
+    };
+    const res = await runActionCLI(conflictAction, { g, repo: 'r/r' }, ['7'], {
+      agent: 'fixer', yes: true, asObject: true, sync: true, gates: true, projectDir: project, runsDir: path.join(root, 'runs'), costsRoot: root, home,
+      cfg: { agents: { fixer: { bin: resolve } }, checks: [], workspace: { root: path.join(root, 'wt'), deps: { strategy: 'none' } }, judge: { profiles: { fake: { provider: 'fake' } }, roles: { acceptance: ['fake'] } } },
+      makeProvider: async () => ({ name: 'fake', complete: async () => { seen.push('judge'); return { text: JSON.stringify(verdict), cost: 0 }; } }),
+      runSkillImpl: async ({ prompt, cwd }) => { seen.push('review'); assert.match(prompt, /https:\/\/gl\/7/); mark(git(['branch', '--show-current'], cwd)); return 'готово'; },
+    });
+    assert.equal(git(['ls-remote', 'origin', `refs/heads/${source_branch}`], project).split(/\s/)[0], res.head_sha);
+    return seen;
+  };
+  // Настоящий push чистого мержа идёт от человека, как из демона.
+  const { CLAUDECODE } = process.env;
+  delete process.env.CLAUDECODE;
+  try {
+    assert.deepEqual(await run('both'), ['judge', 'review']);
+    assert.deepEqual(await run('clean'), []);
+  } finally {
+    if (CLAUDECODE !== undefined) process.env.CLAUDECODE = CLAUDECODE;
   }
 });
