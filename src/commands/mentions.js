@@ -2,12 +2,14 @@ import { CliError } from '../errors.js';
 import { STATE_ROOT, isPaused } from '../pause.js';
 import { expandHome } from '../config.js';
 import { classifyMention, collectMentions, handleMention, loadState, saveState } from '../mentions.js';
+import { autoWork } from '../auto-digest.js';
 import { buildDigest } from '../digest.js';
 import { runQaAgent, runQaDeploy, splitMessage } from './qa-bot.js';
 import { permalink } from './mm.js';
 import { hhmm } from '../auto-runner.js';
 import { putJob } from '../auto-queue.js';
 import { chatRef } from '../auto-chat.js';
+import { truncate } from '../format.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -205,7 +207,9 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     }
     if (to - state.digestAt < DIGEST_MS) return;
     const waiting = scanned ? toldAboutPause.size : null;
-    const text = buildDigest(state, { from: state.digestAt, to, paused, tokenDead, waiting });
+    const work = auto ? autoWork(stateRoot, { from: state.digestAt, to }) : null;
+    // Предел Telegram - 4096 знаков: длиннее он не примет, и дайджест не ушёл бы никогда.
+    const text = truncate(buildDigest(state, { from: state.digestAt, to, paused, tokenDead, waiting, work }), 4000);
     // Отметку двигаем только если сообщение ушло: иначе эти сутки не попадут ни в один дайджест,
     // окно уедет вместе с отметкой. Упал Telegram — следующий цикл повторит то же окно.
     if (!await safeNotify(text)) return;

@@ -25,5 +25,5 @@ export async function resolveMrJob(job, { ctx, signal, stateRoot }, resolveAll =
   if (failed) throw failed;
   const worked = (res?.mrs ?? []).some((m) => m.iid === job.iid);
   // Работы не нашлось, и человек её не ждал (дело положила сверка) - молчим.
-  return { text: worked || job.asked ? formatResolveAllTelegram(res, job.iid) : null };
+  return { text: worked || job.asked ? formatResolveAllTelegram(res, job.iid) : null, result: { mr: worked ? 'done' : 'idle' } };
 }

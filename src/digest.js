@@ -7,6 +7,7 @@ const GROUPS = {
   declined: 'replied',
   'task-not-started': 'replied',
   'deploy-unclear': 'replied',
+  'review-unclear': 'replied',
   limit: 'replied',
   deploy: 'deployed',
   'urgent-fix': 'fixed',
@@ -14,10 +15,12 @@ const GROUPS = {
   'deploy-failed': 'failed',
   fyi: 'quiet',
 };
+// В автономном режиме просьбу делает очередь: чат её только взял, итог считаем по делу.
+const QUEUED = new Set(['deploy', 'urgent-fix', 'review', 'task', 'question-draft']);
 
 // Первые четыре строки есть всегда: ноль в них — тоже ответ на вопрос «чем занимался».
 const ALWAYS = [['replied', 'Ответил'], ['deployed', 'Выкатил'], ['fixed', 'Поправил'], ['failed', 'Не вышло']];
-const EXTRA = [['quiet', 'Прочитал без ответа'], ['other', 'Прочее']];
+const EXTRA = [['taken', 'Взял в работу из чата'], ['quiet', 'Прочитал без ответа'], ['other', 'Прочее']];
 
 const two = (n) => String(n).padStart(2, '0');
 // Местное время, как и граница суток у лимита фиксов: дайджест читает человек, а не UTC.
@@ -52,8 +55,9 @@ function headline(total, paused, waiting) {
   return `${parts.join(', ')}.`;
 }
 
-export function buildDigest(state, { from, to, paused = false, tokenDead = false, waiting = 0 } = {}) {
-  const counts = { replied: 0, deployed: 0, fixed: 0, failed: 0, quiet: 0, other: 0 };
+// work - итог очереди автономного режима (autoWork), null - человек за машиной.
+export function buildDigest(state, { from, to, paused = false, tokenDead = false, waiting = 0, work = null } = {}) {
+  const counts = { replied: 0, deployed: 0, fixed: 0, failed: 0, taken: 0, quiet: 0, other: 0, ...work?.counts };
   // Фиксы, у которых кросс-ревью не прогналось: счёт и причины (одинаковые не повторяем).
   let noReview = 0;
   const reasons = new Set();
@@ -66,7 +70,7 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
     const at = entry?.at;
     if (!Number.isFinite(at) || at <= from || at > to) continue;
     // Начатый и упавший фикс помечен failed: в «поправил» он не идёт, иначе дайджест врёт.
-    counts[entry.failed ? 'failed' : (GROUPS[entry.action] ?? 'other')]++;
+    counts[entry.failed ? 'failed' : work && QUEUED.has(entry.action) ? 'taken' : (GROUPS[entry.action] ?? 'other')]++;
     total++;
     // Запись пришла с диска и могла пережить смену версии: без обоих полей ссылки нет.
     const mr = entry.fix?.mr;
@@ -85,11 +89,12 @@ export function buildDigest(state, { from, to, paused = false, tokenDead = false
   if (tokenDead) lines.push('Чат отвалился: Mattermost не принимает токен. Нужен `fsh mm login` и перезапуск `fsh up`.');
   if (paused) lines.push('Стоп-файл поднят: пишущие действия не стартуют. Снять: `fsh auto resume`.');
 
-  if (total) {
+  if (total || work?.lines.length) {
     for (const [key, label] of ALWAYS) lines.push(`${label}: ${counts[key]}`);
     for (const [key, label] of EXTRA) if (counts[key]) lines.push(`${label}: ${counts[key]}`);
   }
   if (pushed.size) lines.push(`Запушено: ${[...pushed.values()].join(', ')}`);
   if (noReview) lines.push(`Кросс-ревью не прогнано: ${noReview}${reasons.size ? ` (${[...reasons].join('; ')})` : ''}.`);
+  lines.push(...(work?.lines ?? []));
   return lines.join('\n');
 }

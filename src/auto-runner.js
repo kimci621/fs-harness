@@ -4,7 +4,7 @@ import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
 import { isPaused } from './pause.js';
 
-const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
+export const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
 export const hhmm = (ms) => new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 // Разбор очереди автономного режима: полосы независимы, внутри полосы дела идут по одному.
