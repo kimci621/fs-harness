@@ -81,6 +81,8 @@ export function mergePurity(git, dir, source, target) {
   return { pure: false, extra: auto ? git(['diff', auto, head], dir, { allowFail: true }) : '' };
 }
 
+const redChecks = (facts) => (Array.isArray(facts.checks) ? facts.checks.filter((ch) => ch.exit_code !== 0) : []);
+
 export const conflictAction = {
   name: 'conflict',
   kind: 'action',
@@ -94,13 +96,36 @@ export const conflictAction = {
     isolation: 'ephemeral-worktree',
     prompt: 'actions/conflict',
     agent: { default: 'cc', pickByJudge: false },
+    // Конфликта нет — мержит сам fsh: на это уходили две трети ранов агента.
+    mechanical: {
+      run({ pre, ws, target: mr, say }) {
+        if (!pre.sync) return null;
+        say(`🔀 Конфликтов нет: мержу ${mr.target_branch} сам, без агента.`);
+        ws.git(['merge', '--no-ff', '-m', `Merge branch '${mr.target_branch}' into ${mr.source_branch}`, `origin/${mr.target_branch}`], ws.dir);
+        return `Агент не запускался: fsh сам слил ${mr.target_branch} в ${mr.source_branch}.`;
+      },
+      // Проверки покраснели на свежем target — это уже работа для агента.
+      left({ prompt, facts, target: mr }) {
+        const red = redChecks(facts);
+        if (!red.length) return null;
+        return [
+          prompt,
+          '',
+          `Merge ${mr.target_branch} уже сделан и закоммичен, повторять его не нужно. После него упали проверки, почини причину и закоммить:`,
+          ...red.map((ch) => `\n### ${ch.cmd} (код ${ch.exit_code})\n${ch.tail}`),
+        ].join('\n');
+      },
+    },
     judge: {
       gate: 'pre-push',
       role: 'acceptance',
       // Чистая синхронизация с зелёными проверками — механический факт, LLM тут только гадает.
-      skip: ({ facts }) => facts.pure_merge && Array.isArray(facts.checks) && facts.checks.every((ch) => ch.exit_code === 0)
-        ? 'чистый merge target: дерево совпадает с автомержем git, проверки зелёные'
-        : null,
+      // Мерж самого fsh в проекте без проверок судить тоже не о чем: своих правок в нём нет.
+      skip: ({ facts, mechanical, opts }) => {
+        if (!facts.pure_merge) return null;
+        if (Array.isArray(facts.checks)) return redChecks(facts).length ? null : 'чистый merge target: дерево совпадает с автомержем git, проверки зелёные';
+        return mechanical && !opts.cfg?.checks?.length ? 'чистый merge target силами fsh, проверок у проекта нет' : null;
+      },
     },
     mcpDescription: 'Решить конфликт MR силами AI-агента (headless) во временном git worktree проекта, отдать результат судье и при approve запушить в ветку MR и запустить build. Ждёт завершения. Меняет код и GitLab; ветка target не трогается, force-push запрещён.',
     inputSchema: {
@@ -168,7 +193,7 @@ export const conflictAction = {
         steps: [
           `worktree add --detach ${path.join(WORKTREE_ROOT, path.basename(pre.projectDir), `conflict-${mr.iid}-<ts>`)} origin/${mr.source_branch}`,
           pre.sync
-            ? `агент ${opts.agent}: git merge origin/${mr.target_branch} (конфликтов нет, отстаёт на ${pre.behind}), мерж-коммит`
+            ? `git merge origin/${mr.target_branch} без агента (конфликтов нет, отстаёт на ${pre.behind}); красные проверки чинит агент ${opts.agent}`
             : `агент ${opts.agent}: git merge origin/${mr.target_branch}, решить конфликты, линт/тесты, коммит по правилам проекта`,
           opts.noJudge
             ? 'судья отключён (--no-judge)'

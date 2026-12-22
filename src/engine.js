@@ -391,9 +391,18 @@ export function runAction(spec, ctx, input, opts = {}) {
       saveArtifact(runDir, 'meta.json', meta);
       x.phase('prompt', 'done', rendered.source);
 
-      x.agentText = await runAgent(x);
-      keep = true; // дальше в worktree лежит работа агента: любой провал ниже её не выбрасывает
-      await collect(x);
+      // Механическую часть делает сам fsh. Агент нужен, если она не применима или после неё есть что чинить.
+      x.agentText = a.mechanical ? await a.mechanical.run(x) : null;
+      x.mechanical = x.agentText != null;
+      if (x.mechanical) await collect(x);
+      keep = x.mechanical;
+      const left = x.mechanical ? a.mechanical.left(x) : x.prompt;
+      if (left) {
+        x.mechanical = false;
+        x.agentText = await runAgent(x, { prompt: left });
+        keep = true; // дальше в worktree лежит работа агента: любой провал ниже её не выбрасывает
+        await collect(x);
+      }
 
       x.verdict = await accept(x);
       const parked = await maybePark(x);
@@ -503,7 +512,8 @@ export function runAction(spec, ctx, input, opts = {}) {
     // Доделка нужна только гейту: advisory нечего останавливать, перезапуск агента лишь жжёт деньги.
     // maxRevise у действия перебивает общий: у implement ревью идёт до трёх раз.
     const maxRevise = a.judge.maxRevise ?? opts.cfg?.judge?.maxRevise ?? 1;
-    const limit = a.judge.gate === 'pre-push' && SESSION_ARGS[resolveAgent(opts.cfg, opts.agent).family] ? maxRevise : 0;
+    // Без агента доделывать некому: сессии нет.
+    const limit = !x.mechanical && a.judge.gate === 'pre-push' && SESSION_ARGS[resolveAgent(opts.cfg, opts.agent).family] ? maxRevise : 0;
     let verdict = await gate(x);
     for (let round = 1; verdict?.decision === 'revise' && round <= limit; round++) {
       x.say(`↻ Судья просит доделать (${round}/${limit}) — возвращаю задачу агенту.`);
