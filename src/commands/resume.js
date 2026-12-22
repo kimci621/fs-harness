@@ -1,13 +1,9 @@
 import { existsSync } from 'node:fs';
 import { readRun, runIsActive } from '../agent/journal.js';
-import { runActionCLI } from '../engine.js';
+import { RESUMABLE, runActionCLI } from '../engine.js';
 import { findCommand, withRepoHost } from '../registry.js';
 import { finish } from '../output.js';
 import { CliError } from '../errors.js';
-
-// Коды, при которых агент не дошёл до приёмки: только их и доигрываем.
-// Судейские и публикационные провалы доигрываются иначе (--judge-only / retry).
-const RESUMABLE = ['agent_failed', 'canceled'];
 
 // fsh resume <runId> — продолжить ту же операцию: тот же worktree и та же сессия агента,
 // без повторного precheck. Дальше обычный ход: verify → судья → publish.

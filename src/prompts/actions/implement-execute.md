@@ -1,6 +1,6 @@
 ---
 id: implement-execute
-vars: [repo, issue_key, issue_summary, issue_status, issue_description, issue_comments, issue_url, target_branch, branch, project_dir, worktree, plan, checks, backend_dir, backend_repo, run_dir]
+vars: [repo, issue_key, issue_summary, issue_status, issue_description, issue_comments, issue_url, target_branch, branch, project_dir, worktree, plan, checks, backend_dir, backend_repo, run_dir, passport]
 judge: task-review
 ---
 
@@ -24,6 +24,14 @@ judge: task-review
 
 {{issue_comments}}
 
+{{#passport}}
+## Паспорт задачи
+
+Решения и ответы владельца, принятые до кода. Паспорт важнее текста задачи.
+
+{{passport}}
+{{/passport}}
+
 {{#backend_dir}}
 ## Бэкенд
 Бэкенд этого проекта: {{backend_dir}} (репозиторий {{backend_repo}}).
@@ -45,6 +53,7 @@ judge: task-review
 4. Прогони проверки проекта в этом worktree и добейся зелёного:
 {{checks}}
 5. Закоммить по правилам проекта: посмотри `git log --oneline -20` и повтори стиль сообщений.
+   Ветка задачи в origin называется {{branch}}, имя ветки worktree в сообщениях не используй.
 6. **НЕ пуши.** Push, MR и уведомления сделает fs-harness сам — после того, как результат посмотрит
    судья. `git push` в любом виде запрещён.
 

@@ -21,6 +21,7 @@ import { draftJob, issueJob, reviewJob } from '../auto-chat.js';
 import { ciJob, mrWork, remindJob } from '../auto-mr.js';
 import { epicJob, epicWork, readEpics } from '../epics.js';
 import { pollJira } from '../auto-jira.js';
+import { pickTasks, taskJob } from '../auto-task.js';
 
 const BOT_STATE_ROOT = path.join(homedir(), '.local', 'state', 'fs-harness');
 
@@ -219,7 +220,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   const runner = forceResolve ? createRunner({
     stateRoot, loadCfg, env, makeCtx, say, now, signal: ac.signal,
     log: (m) => log(`${stamp()} ${m}`),
-    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, epic: epicJob, ...deps.handlers },
+    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, epic: epicJob, task: taskJob, ...deps.handlers },
     retryButtons: (cfg, job) => (job.kind === 'mr' && (cfg.telegram?.allowed_user_ids ?? []).length
       ? fixButtons(job.iid, issueFixButton(stateRoot, { project: cfg.activeProject ?? '', repo: cfg.repo, iid: job.iid }), '🔁 Повторить')
       : undefined),
@@ -259,6 +260,25 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         if (told) log(`${stamp()} jira: новостей по задачам ${told}`);
       } catch (err) {
         log(`${stamp()} jira: опрос упал - ${err.message}`);
+      }
+    }
+  };
+  // Новые задачи владельца: раз в 10 минут, у проектов, где задан фильтр auto.tasks.
+  let lastPick = -Infinity;
+  const pickNew = async () => {
+    if (stopped || now() - lastPick < 600_000) return;
+    lastPick = now();
+    for (const name of Object.keys(loadCfg(env, {}).projects ?? {})) {
+      const cfg = loadCfg(env, { project: name });
+      if (!cfg.auto?.tasks || cfg.watch?.enabled === false) continue;
+      try {
+        const keys = await (deps.pickTasksImpl || pickTasks)({ ctx: makeCtx(cfg), cfg, stateRoot, now: now() });
+        if (keys.length) {
+          log(`${stamp()} ${cfg.repo}: беру задачи ${keys.join(', ')}`);
+          await say(cfg, `🛠 Беру в работу: ${keys.map((k) => `${escapeHtml(cfg.jira.baseUrl.replace(/\/+$/, ''))}/browse/${k}`).join('\n')}`);
+        }
+      } catch (err) {
+        log(`${stamp()} ${cfg.repo}: новые задачи не взяты - ${err.message}`);
       }
     }
   };
@@ -387,7 +407,10 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           }
         }
       }
-      if (runner) await watchJira();
+      if (runner) {
+        await watchJira();
+        await pickNew();
+      }
       // Срочное, ответ владельца и повтор по сроку не ждут следующего опроса GitLab.
       if (runner) {
         LANES.forEach((lane) => runner.kick(lane));

@@ -146,7 +146,9 @@ export const DEFAULTS = {
   // Дела автономного режима (fsh up --auto). remindDays - через сколько рабочих дней тишины напомнить
   // ревьюеру, 0 - не напоминать. issue - чем заполнить задачу, которую завели по просьбе
   // из чата: тип для поломки и для остального, компонент; set - обязательные поля типа task, «Поле=значение».
-  auto: { remindDays: 2, issue: { bug: 'Bug', task: 'Task', component: '', set: [] } },
+  // tasks - какие из моих новых задач брать самому, условие JQL вроде `status = "К выполнению"`; пусто - не брать.
+  // tasksPerDay - сколько таких задач начинать за сутки на все проекты.
+  auto: { remindDays: 2, tasks: '', tasksPerDay: 2, issue: { bug: 'Bug', task: 'Task', component: '', set: [] } },
   // Флоу задачи в Jira для task start/submit. startStatus — куда start переводит задачу (пусто — не трогает);
   // requiredFields — поля, без которых submit не отправит в ревью; selfFields — поля-пользователи,
   // которые submit заполняет мной, если пусты; mrBlocks — заголовки, обязательные в описании MR.

@@ -89,7 +89,7 @@ async function start(ctx, [key], opts) {
 
 // Статус ставится в момент старта, а не задним числом: иначе cycle time в отчёте врёт.
 // Перехода нет (задача уже дальше по флоу) — не ошибка, ветка всё равно нужна.
-async function moveOnStart(ctx, key, from) {
+export async function moveOnStart(ctx, key, from) {
   const to = ctx.cfg.taskFlow?.startStatus;
   if (!to || from === to) return null;
   const j = ctx.jira();
@@ -259,7 +259,7 @@ async function submit(ctx, [maybeKey], opts) {
 const CHECKING = ['unchecked', 'checking', 'preparing', 'cannot_be_merged_recheck'];
 
 // Почему MR ещё не готов к снятию черновика; null — готов.
-function notReady(mr) {
+export function notReady(mr) {
   // manual — всё прошло, ждут только ручные джобы (build/deploy в fitstars-nuxt).
   const status = mr?.head_pipeline?.status;
   if (!['success', 'manual'].includes(status)) return `черновик оставлен: пайплайн ${status ?? 'не запускался'}`;

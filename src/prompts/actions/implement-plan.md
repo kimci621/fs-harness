@@ -1,6 +1,6 @@
 ---
 id: implement-plan
-vars: [repo, issue_key, issue_summary, issue_status, issue_description, issue_comments, issue_url, target_branch, branch, project_dir, worktree, checks, backend_dir, backend_repo]
+vars: [repo, issue_key, issue_summary, issue_status, issue_description, issue_comments, issue_url, target_branch, branch, project_dir, worktree, checks, backend_dir, backend_repo, passport]
 ---
 
 Ты — планировщик. Рабочая директория {{worktree}} — git worktree проекта {{repo}}, ветка на базе
@@ -19,6 +19,14 @@ origin/{{target_branch}}. Твоя задача — **составить пла�
 Комментарии:
 
 {{issue_comments}}
+
+{{#passport}}
+## Паспорт задачи
+
+Задачу уже приняли: решения, места в коде и ответы владельца собраны здесь. Паспорт важнее текста задачи.
+
+{{passport}}
+{{/passport}}
 
 {{#backend_dir}}
 ## Бэкенд

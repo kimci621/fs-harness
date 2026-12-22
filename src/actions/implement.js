@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expandHome } from '../config.js';
 import { ACCEPTANCE_PATHSPECS } from '../judge/payload.js';
@@ -66,6 +66,7 @@ export const implementAction = {
         comments,
         url,
         status,
+        passport: opts.passport ?? '',
         workspace: { project: projectDir, ref: target, refs: [target], key: issue.key },
         meta: { repo: ctx.repo, issue: issue.key, status, target_branch: target, branch, project_dir: projectDir },
       };
@@ -120,6 +121,7 @@ export const implementAction = {
         backend_dir: opts.cfg?.backend?.dir ?? '',
         backend_repo: opts.cfg?.backend?.repo ?? '',
         run_dir: run?.dir ?? '',
+        passport: pre.passport ? readFileSync(pre.passport, 'utf8') : '',
       };
     },
 
@@ -156,7 +158,29 @@ export const implementAction = {
         agentText,
       }),
 
-    async publish({ ctx, opts, target: issue, pre, ws, facts, say, signal }) {
+    // Без человека ветка уходит в origin сразу готовой к сдаче: описание MR и поля Jira пишет та же
+    // сессия, что проходит проверки владельца, - она видела и код, и результаты ревью.
+    gates({ opts, target: issue, pre, run }) {
+      const flow = opts.cfg?.taskFlow ?? {};
+      const [mr, fields] = [path.join(run.dir, 'mr.md'), path.join(run.dir, 'fields.json')];
+      const blocks = (flow.mrBlocks ?? []).map((b) => `«${b}»`).join(', ');
+      const names = (flow.requiredFields ?? []).map((n) => `«${n}»`).join(', ');
+      return {
+        branch: pre.branch,
+        fresh: true,
+        about: [`Задача: ${pre.url}, цель MR ${pre.target}.`, pre.passport ? `Паспорт задачи: ${pre.passport}.` : ''].filter(Boolean).join('\n'),
+        files: [
+          { path: mr, what: `Это описание будущего MR целиком, по правилам проекта для описаний MR.${blocks ? ` Обязательные разделы: ${blocks}.` : ''} Ссылка на задачу: ${pre.url}` },
+          ...(names ? [{ path: fields, what: `Это объект JSON {"поле": "текст"} для полей задачи в Jira: ${names}. Заполни их по правилам проекта, заполнять сами поля в Jira не нужно.` }] : []),
+        ],
+        commands: [
+          `git push origin HEAD:${pre.branch}`,
+          `glab mr create --target-branch ${pre.target} --title ${JSON.stringify(titleOf(issue))} --description "$(cat '${mr}')"`,
+        ],
+      };
+    },
+
+    async publish({ ctx, opts, target: issue, pre, ws, run, facts, say, signal }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу ${pre.branch}…`);
       ws.git(['push', '-u', 'origin', `HEAD:${pre.branch}`], ws.dir);
@@ -174,14 +198,15 @@ export const implementAction = {
             source_branch: pre.branch,
             target_branch: pre.target,
             title: `Draft: ${titleOf(issue)}`,
-            description: pre.url,
+            description: opts.gates ? readFileSync(path.join(run.dir, 'mr.md'), 'utf8') : pre.url,
             remove_source_branch: true,
           });
       say(`✅ MR !${mr.iid} (черновик) → ${pre.target}: ${mr.web_url}`);
 
       // Уведомление человеку: MR готов, можно смотреть и решать про ревью команде.
       // Сбой Telegram — строка в логе, а не провал: работа уже сделана и запушена.
-      const tg = getTelegramTarget(opts.cfg);
+      // В автономном режиме сдаёт fsh сам и пишет, когда сдал.
+      const tg = opts.gates ? null : getTelegramTarget(opts.cfg);
       if (tg) {
         const text = [
           `✅ ${issue.key} реализована · MR !${mr.iid} (черновик): ${mr.web_url}`,
@@ -196,7 +221,7 @@ export const implementAction = {
       return { pushed: true, mr: { iid: mr.iid, title: mr.title, web_url: mr.web_url, draft: true } };
     },
 
-    result({ target: issue, run, pre, facts, verdict, published, say }) {
+    result({ opts, target: issue, run, pre, facts, verdict, published, say }) {
       say(`✅ ${issue.key}: MR !${published?.mr?.iid ?? '?'} открыт черновиком. Отправить в ревью: fsh task submit ${issue.key}`);
       return {
         ok: true,
@@ -207,6 +232,7 @@ export const implementAction = {
         head_sha: facts.head_sha,
         commits_ahead: facts.commits_ahead,
         mr: published?.mr ?? null,
+        ...(opts?.gates && opts.cfg?.taskFlow?.requiredFields?.length ? { fields: JSON.parse(readFileSync(path.join(run.dir, 'fields.json'), 'utf8')) } : {}),
         judge: verdict
           ? { decision: verdict.decision, confidence: verdict.confidence, summary: verdict.summary, profile: verdict.meta.profile, cost: verdict.meta.cost }
           : { skipped: true },

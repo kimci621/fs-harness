@@ -28,6 +28,9 @@ import { assertNoLimit, isLimitText, limitError, limitKey, limitLine, limitUntil
 export { ISOLATION_MODES };
 export const JUDGE_GATES = ['pre-push', 'advisory', 'none'];
 
+// Ран прервался снаружи, а не провалил приёмку: его можно продолжить в том же worktree.
+export const RESUMABLE = ['agent_failed', 'canceled', 'agent_rate_limited', 'agent_timeout', 'judge_rate_limited'];
+
 // Как агент продолжает свою же сессию: claude резюмит по --resume, agy — по --conversation, opencode — по --session.
 // Агента вне списка на доделку не зовём: без сессии он начал бы с нуля и затёр бы сделанное.
 // Сессия нужна, чтобы доделка после revise шла в тот же диалог, а не с чистого листа.
@@ -434,7 +437,7 @@ export function runAction(spec, ctx, input, opts = {}) {
       throw new CliError(`Ран ${saved.id} ещё выполняется (pid ${m.pid}). Дождись или прерви его.`, 1, 'run_active');
     }
     const code = m.error?.code;
-    if (!['agent_failed', 'canceled'].includes(code)) {
+    if (!RESUMABLE.includes(code)) {
       const hint = String(code ?? '').startsWith('judge')
         ? `Пересуди: fsh ${m.action} --judge-only ${saved.id}.`
         : `Повтори с нуля: fsh retry ${saved.id}.`;
