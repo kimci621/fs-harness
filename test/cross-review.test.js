@@ -135,6 +135,9 @@ test('успешный прогон возвращает ok, закрывает 
   assert.equal(call.file, 'claude');
   assert.ok(call.args.includes('-p'));
   assert.ok(call.args.includes('/my-review'));
+  assert.equal(call.args[call.args.indexOf('--model') + 1], 'claude-opus-5-6');
+  assert.equal(call.args[call.args.indexOf('--effort') + 1], 'high');
+  assert.equal(call.args.at(-1), '/my-review', 'скилл — последним, после флагов');
   assert.equal(call.opts.cwd, '/tmp/work');
   assert.equal(call.opts.timeout, 1234);
   assert.equal(call.opts.stdio[0], 'ignore');

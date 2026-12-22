@@ -195,7 +195,8 @@ export async function runQaAgent({
 }) {
   const args = [
     '-p',
-    '--model', 'haiku',
+    '--model', 'sonnet',
+    '--effort', 'medium',
     '--tools', AGENT_TOOLS,
     '--allowedTools', AGENT_BASH,
     '--permission-mode', 'dontAsk',

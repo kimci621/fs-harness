@@ -74,7 +74,7 @@ export function skipReason(err) {
 
 export async function runCrossReview({ cwd, timeoutMs = CROSS_REVIEW_TIMEOUT_MS, execImpl = execFileAsync, signal } = {}) {
   try {
-    const { stdout } = await execImpl('claude', ['-p', '/my-review'], {
+    const { stdout } = await execImpl('claude', ['-p', '--model', 'claude-opus-5-6', '--effort', 'high', '/my-review'], {
       cwd,
       timeout: timeoutMs,
       // Сигнал рана: человек гасит fsh up — двадцатиминутный claude умирает вместе с демоном.

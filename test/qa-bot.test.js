@@ -129,7 +129,8 @@ test('runQaAgent: claude только на чтение, resume сессии, б
   assert.deepEqual(res, { sessionId: 's-2', response: 'Флаг video_reviews: on' });
   assert.equal(seen.cmd, 'claude');
   const arg = (flag) => seen.args[seen.args.indexOf(flag) + 1];
-  assert.equal(arg('--model'), 'haiku');
+  assert.equal(arg('--model'), 'sonnet');
+  assert.equal(arg('--effort'), 'medium');
   assert.equal(arg('--tools'), 'Read,Grep,Glob,Bash');
   assert.equal(arg('--permission-mode'), 'dontAsk');
   assert.equal(arg('--resume'), 's-1');

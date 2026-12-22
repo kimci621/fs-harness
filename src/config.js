@@ -160,7 +160,7 @@ export const DEFAULTS = {
     enabled: true,
     maxRevise: 1, // сколько раз судья может вернуть работу агенту на доделку
     profiles: {
-      'opus-cli': { provider: 'cli', bin: 'claude', model: 'opus', effort: 'xhigh' },
+      'opus-cli': { provider: 'cli', bin: 'claude', model: 'claude-opus-5-6', effort: 'xhigh' },
       'haiku-cli': { provider: 'cli', bin: 'claude', model: 'haiku', effort: 'medium' },
     },
     roles: {
