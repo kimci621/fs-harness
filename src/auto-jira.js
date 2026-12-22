@@ -63,7 +63,7 @@ export async function pollJira({ ctx, cfg, rows = [], stateRoot, say, now = Date
       const next = { status: fields.status.name, stage: stage(fields.status), updated: fields.updated, comment: was?.comment ?? null, commit, seen: now };
       const lines = [];
       if (was && was.updated !== fields.updated) {
-        const { comments = [] } = (await j.api(`/rest/api/2/issue/${key}/comment?orderBy=-created&maxResults=20`)) ?? {};
+        const { comments = [] } = (await j.api(`/rest/api/2/issue/${key}/comment?orderBy=-created&maxResults=100`)) ?? {};
         // Комментарии ещё не читали - отсчёт от прошлого изменения задачи, дальше по номеру последнего.
         const fresh = comments.filter((c) => (was.comment == null ? Date.parse(c.created) > Date.parse(was.updated) : Number(c.id) > was.comment));
         next.comment = Math.max(was.comment ?? 0, ...comments.map((c) => Number(c.id)));

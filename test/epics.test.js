@@ -119,3 +119,24 @@ test('мерж в GitLab: голова в теле, без повтора, не 
   await assert.rejects(createGlab(async () => { n += 1; throw new Error('обрыв'); }, { sleepMs: 0 }).mergeMR('a/b', 7, 'abc'));
   assert.equal(n, 1);
 });
+
+test('эпик: MR вне списка задач вливается последним, после всех записанных', async () => tmp(async (root) => {
+  await add(root, ['feature/FD-1', 'FD-2']);
+  const run = async (approved) => {
+    const g = gitlab({ open: [mr(11, 'FD-2'), mr(12, 'FD-99')], approved });
+    const res = await epicJob({ project: 'front', branch: 'feature/FD-1' }, { cfg, ctx: { g, repo: 'team/front' }, stateRoot: root });
+    return { log: g.log, text: res.text };
+  };
+  const early = await run([12]);
+  assert.deepEqual(early.log, []);
+  assert.match(early.text, /!12 MR 12: сначала FD-2/);
+  assert.deepEqual((await run([11, 12])).log, ['merge 11 s11', 'merge 12 s12']);
+}));
+
+test('эпик: перед закрытием смотрим текущий коммит MR, а не тот, что был в списке', async () => tmp(async (root) => {
+  await add(root, ['feature/FD-1', 'FD-2']);
+  const g = gitlab({ open: [mr(1, 'FD-1', { target_branch: 'dev' }), mr(20, 'FD-20', { target_branch: 'dev' })], inside: { 'feature/FD-1': ['s20'] } });
+  g.getMR = async (_, iid) => mr(iid, 'FD-20', { target_branch: 'dev', sha: 'свежий' });
+  await epicJob({ project: 'front', branch: 'feature/FD-1' }, { cfg, ctx: { g, repo: 'team/front' }, stateRoot: root });
+  assert.deepEqual(g.log, []);
+}));

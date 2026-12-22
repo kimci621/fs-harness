@@ -7,7 +7,7 @@ import { fixJob, pickTasks, taskJob } from '../src/auto-task.js';
 import { createRunner } from '../src/auto-runner.js';
 import { cmdMentions } from '../src/commands/mentions.js';
 import { saveState } from '../src/mentions.js';
-import { autoJobs, findJob, finishJob, putJob } from '../src/auto-queue.js';
+import { autoJobs, findJob, finishJob, patchJob, putJob } from '../src/auto-queue.js';
 import { answerAsk, askOwner, listAsks } from '../src/asks.js';
 import { cmdWatchDaemon } from '../src/commands/watch.js';
 import { CliError } from '../src/errors.js';
@@ -329,4 +329,33 @@ test('демон отбирает задачи только в автономн�
   await run({ autoResolve: true });
   assert.deepEqual(picked, ['front']);
   assert.equal(autoJobs(w.root, { now: NOON }).length, 0);
+}));
+
+test('зелёный пайплайн прошлого коммита сдачу не открывает', () => world(async (w) => {
+  w.put();
+  w.mr = { ...READY, sha: 'новый', head_pipeline: { status: 'success', sha: 'старый' } };
+  await assert.rejects(w.step(), (e) => e.code === 'waiting' && e.postpone);
+  assert.ok(!w.log.includes('submit FIT-1'));
+  w.mr = { ...READY, sha: 'новый', head_pipeline: { status: 'success', sha: 'новый' } };
+  await w.step();
+  assert.ok(w.log.includes('submit FIT-1'));
+}));
+
+test('задачу отдали другому, пока ждали CI: в ней ничего не меняем и не сдаём', () => world(async (w) => {
+  w.put();
+  patchJob(w.root, 'task:FIT-1', { at: { started_at: NOON, passport: w.passport, coding: true, mr: 9, fields: { Контент: 'нет' }, pushed_at: NOON } });
+  w.issue.fields.assignee = { accountId: 'other' };
+  const res = await w.step();
+  assert.equal(res.result.task, 'human');
+  assert.match(res.text, /назначена не на тебя/);
+  assert.deepEqual(w.log, []);
+}));
+
+test('вместо паспорта задачи назвали другой файл: в работу он не уходит', () => world(async (w) => {
+  const other = path.join(w.root, 'notes.md');
+  writeFileSync(other, '---\nstatus: dev\n---\n');
+  w.intakes = [{ ready: true, passport: other }];
+  w.put();
+  await assert.rejects(w.step(), { code: 'intake_empty' });
+  assert.deepEqual(w.log, ['приём']);
 }));

@@ -111,7 +111,7 @@ export async function epicJob(job, { cfg, ctx, stateRoot }) {
         const key = keyFromBranch(row.source_branch);
         const mr = await g.getMR(repo, row.iid);
         const name = `!${row.iid} ${mr.title}`;
-        const before = epic.tasks.slice(0, Math.max(0, epic.tasks.indexOf(key))).filter((k) => !merged.has(k));
+        const before = epic.tasks.slice(0, place(row)).filter((k) => !merged.has(k));
         const back = epic.pairs[key];
         if (before.length) waiting.push(`${name}: сначала ${before.join(', ')}`);
         else if (back && !(await backMerged(cfg, g, back))) waiting.push(`${name}: бэк ${back} ещё не влит`);
@@ -132,7 +132,9 @@ export async function epicJob(job, { cfg, ctx, stateRoot }) {
   for (const m of own ? open : []) {
     if (m.iid === own.iid || m.target_branch !== own.target_branch) continue;
     await each(m, async () => {
-      if (!(await contains(g, repo, epic.branch, m.sha)) || await contains(g, repo, m.target_branch, m.sha)) return;
+      // Список снят до мержей: за это время в MR мог уйти новый коммит.
+      const { sha, state } = await g.getMR(repo, m.iid);
+      if (state !== 'opened' || !(await contains(g, repo, epic.branch, sha)) || await contains(g, repo, m.target_branch, sha)) return;
       await g.updateMR(repo, m.iid, { state_event: 'close' });
       lines.push(`📦 Закрыл !${m.iid} ${m.title}: целиком вошёл в сборку !${own.iid}\n${m.web_url}`);
       await g.createNote(repo, m.iid, `Изменения целиком вошли в сборную ветку \`${epic.branch}\` (!${own.iid}), дальше едут через неё. Этот MR закрываю.`);

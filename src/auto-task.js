@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { EXEC_AGENT, implementAction } from './actions/implement.js';
 import { EXEC_AGENT as FIX_AGENT, isBackend, urgentFixAction } from './actions/urgent-fix.js';
 import { readRun } from './agent/journal.js';
@@ -12,7 +13,7 @@ import { runActionCLI } from './engine.js';
 import { epicOf } from './epics.js';
 import { CliError } from './errors.js';
 import { truncate } from './format.js';
-import { fieldByName, fieldIdByName, fieldText } from './jira.js';
+import { ISSUE_KEY, fieldByName, fieldIdByName, fieldText } from './jira.js';
 import { renderTemplate } from './prompts.js';
 import { jsonFrom, runSkill } from './skill-run.js';
 import { escapeHtml } from './tgbot.js';
@@ -71,7 +72,8 @@ async function intake({ key, urgent, projectDir, at, save, ask, signal }, skill)
     const res = jsonFrom(await skill({ prompt, cwd: projectDir, timeoutMs: INTAKE_MS, signal }));
     if (!res.ready && !res.questions?.length) return { stop: res.why || 'приём не закрыт, причину скилл не назвал' };
     if (res.ready) {
-      if (!existsSync(res.passport ?? '')) throw new CliError(`Приём ${key} закрыт, а паспорта нет: ${res.passport}`, 1, 'intake_empty');
+      // Путь назвала модель: чужой файл в промпт исполнителя не пускаем.
+      if (!ISSUE_KEY.test(path.basename(res.passport ?? '', '.md')) || !existsSync(res.passport)) throw new CliError(`Приём ${key} закрыт, а паспорта нет: ${res.passport}`, 1, 'intake_empty');
       if (!/^status:\s*dev\b/m.test(readFileSync(res.passport, 'utf8'))) throw new CliError(`Приём ${key} закрыт на словах, а в паспорте статус другой: ${res.passport}`, 1, 'intake_empty');
       return { passport: res.passport };
     }
@@ -117,6 +119,9 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
     return { text: `🙋 ${escapeHtml(title)}\nСам не доведу: ${escapeHtml(truncate(why, 1500))}\n${url}`, result: { task: 'human' } };
   };
 
+  // Каждый заход: пока дело ждало, задачу могли отдать другому.
+  if (issue.fields.assignee?.accountId !== (await j.myself()).accountId) return stop('она назначена не на тебя. Назначь на себя и попроси ещё раз');
+
   const branch = branchFor(key, cfg.branchPattern);
   if (!at.mr) {
     const [open] = (await g.listOpenMRs(repo, { source_branch: branch })) ?? [];
@@ -130,7 +135,6 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
   }
 
   if (!at.mr && !at.passport) {
-    if (issue.fields.assignee?.accountId !== (await j.myself()).accountId) return stop('она назначена не на тебя. Назначь на себя и попроси ещё раз');
     if (stage(issue.fields.status) > 1) return stop(`она уже в статусе «${issue.fields.status.name}»`);
     const res = await intake({ key, urgent: job.kind === 'fix', projectDir, at, save, ask, signal }, skill);
     if (res.stop) return stop(res.stop);
@@ -160,7 +164,8 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
   // Красный CI, конфликт и треды бота чинят обычные дела этого MR, здесь только ждём.
   const mr = await g.getMR(repo, at.mr);
   if (mr.state !== 'opened') return stop(`MR уже ${mr.state === 'merged' ? 'влит' : 'закрыт'}: ${mr.web_url}`);
-  const why = notReady(mr);
+  // После правки GitLab ещё показывает пайплайн прошлого коммита.
+  const why = notReady(mr) ?? (mr.head_pipeline.sha === mr.sha ? null : 'пайплайн прошлого коммита');
   if (why) {
     if (now() - at.pushed_at > CI_WAIT_MS) return stop(`код готов, но MR сутки не доходит до зелёного (${why}): ${mr.web_url}`);
     throw wait(why, 5 * MIN);
