@@ -19,7 +19,7 @@ import { createRunner } from '../auto-runner.js';
 import { resolveMrJob } from '../auto-jobs.js';
 import { draftJob, issueJob, reviewJob } from '../auto-chat.js';
 import { ciJob, mrWork, remindJob } from '../auto-mr.js';
-import { epicJob, epicWork, readEpics } from '../epics.js';
+import { epicJob, epicWork, isMain, readEpics } from '../epics.js';
 import { pollJira } from '../auto-jira.js';
 import { fixJob, pickTasks, taskJob } from '../auto-task.js';
 import { deployJob } from '../auto-deploy.js';
@@ -232,7 +232,9 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
     iid: mr.iid, title: `!${mr.iid} ${mr.title ?? ''}`.trim(), url: mr.url ?? '', ...more,
   });
   // События - сразу. Потом сверка: работа, что осталась в снимке без дела, тоже встаёт в очередь.
-  const queueMrs = (cfg, { events, rows = [] }) => {
+  const queueMrs = (cfg, polled) => {
+    // MR из главной ветки (master → dev) ведёт человек: в главные ветки режим не пишет.
+    const [events, rows] = [polled.events, polled.rows ?? []].map((list) => list.filter((m) => !isMain(m.branch ?? '', cfg.targetBranch)));
     const print = (iid) => {
       const row = rows.find((r) => r.iid === iid);
       return row ? workPrint(row, { behindThreshold: behindThresholdOf(cfg) }) : null;

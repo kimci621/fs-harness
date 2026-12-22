@@ -151,3 +151,11 @@ test('демон остановили, когда дело уже вышло: п
   assert.equal(findJob(root, 'remind:o/f!7', { now: 0 }).status, 'done');
   assert.deepEqual(said, ['напомнил']);
 });
+
+test('MR из главной ветки: ни событие, ни сверка дела не заводят', async () => {
+  const clock = { now: 0 };
+  const rows = [row({ iid: 8, branch: 'master', target: 'dev' }), row({ iid: 9, branch: 'release/12', target: 'dev' }), row({ branch: 'feature/a', target: 'dev' })];
+  const { calls } = await daemon({ results: [], rows, events: [{ iid: 8, title: 'MR', branch: 'master', target: 'dev', threads: 1 }], clock });
+  assert.deepEqual(calls.map((c) => c.only), [[7]]);
+  assert.deepEqual(autoJobs(root, { now: 0 }).map((j) => j.iid), [7]);
+});
