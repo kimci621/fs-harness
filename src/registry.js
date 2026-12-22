@@ -576,6 +576,7 @@ export const COMMANDS = [
     // ошибкой и ответом «не смог». Запись urgent-fix в COMMANDS есть ради resume/retry
     // и кнопок бота, руками её не зовут (нужен пост из чата).
     run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts, {
+      auto: process.env.FS_HARNESS_AUTO === '1',
       notify: async (text) => {
         const t = getTelegramTarget(ctx.cfg);
         if (t) await postTelegram(t, text);

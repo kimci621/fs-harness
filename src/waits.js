@@ -215,8 +215,16 @@ function unmarkWaiting(gone, remaining, env, bb, log) {
 }
 
 function continueThread(w, reply, env, bb) {
+  const tell = () => bb(w.thread.cli, ['thread', 'tell', w.thread.id, '--mode', 'auto', '--message-file', '-'], continueText(w, reply), bbEnv(env));
   try {
-    bb(w.thread.cli, ['thread', 'tell', w.thread.id, '--mode', 'auto', '--message-file', '-'], continueText(w, reply), bbEnv(env));
+    try {
+      tell();
+    } catch (err) {
+      if (!/archiv/i.test(bbError(err))) throw err;
+      // Пока ждали ответа, диалог убрали в архив: туда bb не пишет, возвращаем и повторяем.
+      bb(w.thread.cli, ['thread', 'unarchive', w.thread.id], '', bbEnv(env));
+      tell();
+    }
     return '\nДиалог в bb продолжен.';
   } catch (err) {
     return `\nПродолжить диалог в bb не вышло: ${bbError(err)}`;

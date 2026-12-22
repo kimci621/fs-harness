@@ -9,6 +9,7 @@ import { loadConfig, expandHome } from '../config.js';
 import { readSecret } from '../secrets.js';
 import { CliError } from '../errors.js';
 import { createMattermost } from '../mattermost.js';
+import { isLimitText, limitError } from '../limits.js';
 import { makeGit } from '../workspace.js';
 import { createJira } from '../jira.js';
 import { voiceText } from '../prompts.js';
@@ -212,6 +213,10 @@ export async function runQaAgent({
     timeout: timeoutMs,
     maxBuffer: 20 * 1024 * 1024,
     env: { ...process.env, CLAUDE_ROUTER_OFF: '1' },
+  }).catch((err) => {
+    // С отказом (лимит, вход) claude выходит с кодом 1, а причину кладёт в тот же JSON.
+    if (err.stdout) return err;
+    throw new Error(err.killed ? `агент не ответил за ${Math.round(timeoutMs / 1000)} с` : `claude не запустился: ${String(err.stderr || err.code || err.message).trim().slice(0, 200)}`);
   });
   let out;
   try {
@@ -219,6 +224,7 @@ export async function runQaAgent({
   } catch {
     throw new Error(`агент вернул не JSON: ${stdout.trim().slice(0, 200)}`);
   }
+  if (out.is_error && isLimitText(out.result)) throw limitError(out.result, out.result, 'agent_rate_limited');
   if (out.is_error) throw new Error(out.result || 'агент завершился с ошибкой');
   return { sessionId: out.session_id || sessionId, response: out.result || '' };
 }

@@ -4,6 +4,8 @@ import { expandHome } from '../config.js';
 import { classifyMention, collectMentions, handleMention, loadState, saveState } from '../mentions.js';
 import { buildDigest } from '../digest.js';
 import { runQaAgent, runQaDeploy, splitMessage } from './qa-bot.js';
+import { permalink } from './mm.js';
+import { hhmm } from '../auto-runner.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,6 +45,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     deploy = runQaDeploy,
     runFix,
     now = () => Date.now(),
+    // Поднят из fsh up --auto: владельца рядом нет, поэтому читаем и старые треды, а лимит пережидаем.
+    auto = false,
     cycles = opts.daemon ? Infinity : 1,
     intervalMs = intervalSecondsOf(mentionsCfg) * 1000,
     // Предохранитель: за один цикл разбирается не больше десяти постов, сколько бы их ни пришло.
@@ -153,6 +157,11 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     await safeNotify(alert);
   };
 
+  // Старые треды, где ответов мне не нашлось: до нового ответа их не перечитываем.
+  const seenThreads = auto ? new Map() : null;
+  // До этого времени лимит подписки: посты не разбираем и не помечаем, они дождутся сброса.
+  let limitedUntil = 0;
+
   // Токен сессии мёртв: ждём и пробуем снова — обновить его без человека нельзя.
   // Флаг живёт в памяти процесса намеренно: после перезапуска первый же опрос поднимет его снова.
   let tokenDead = false;
@@ -209,6 +218,10 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       // Зовём его здесь ради ошибки stat — сбой выключателя должен ронять цикл, а не проходить
       // незамеченным внутри разбора одного поста. Заодно пауза попадает строкой в дайджест.
       await maybeDigest(isPausedImpl(stateRoot));
+      if (limitedUntil > now()) {
+        if (cycle < cycles) await sleepImpl(intervalMs);
+        continue;
+      }
 
       let posts;
       let counted = [];
@@ -218,7 +231,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       try {
         // Потолок цикла режем сами и с головы окна: collectMentions отдаёт самые свежие, а since
         // двигается только по разобранным. Остаток не теряется — его доберёт следующий цикл.
-        const found = await collect(mm, { me, since: state.since, handled: state.handled, limit: Number.MAX_SAFE_INTEGER });
+        const found = await collect(mm, { me, since: state.since, handled: state.handled, limit: Number.MAX_SAFE_INTEGER, seenThreads });
         tokenDead = false;
         posts = found.posts.slice(0, limit);
         counted = found.counted;
@@ -230,12 +243,18 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       }
 
       for (const post of posts) {
-        if (stopped) {
+        if (stopped || limitedUntil > now()) {
           unfinished.add(post.channel_id);
           continue;
         }
         try {
-          const intent = await classify(post.message ?? '', { runAgent: agent, cwd: projectDir });
+          let miss = null;
+          const intent = await classify(post.message ?? '', { runAgent: agent, cwd: projectDir, onFail: (err) => { miss = err; } });
+          if (auto && miss) {
+            if (miss.code === 'agent_rate_limited') throw miss;
+            // Просьба могла быть любой: молча списать её в «к сведению» нельзя.
+            await safeNotify(`🙋 Не разобрал сообщение в чате, посмотри сам: ${await permalink(ctx, post.id, post.channel_id) ?? post.id}\n${miss.message}`);
+          }
           const res = await handle(post, intent, {
             cfg, mm, me, allowed, projectDir, enqueueFix, stateRoot, jira: ctx.jira, agent, deploy,
           });
@@ -252,6 +271,13 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
           }
           mark(post, res.action);
         } catch (err) {
+          if (auto && err?.code === 'agent_rate_limited') {
+            limitedUntil = err.limit_until;
+            unfinished.add(post.channel_id);
+            log(`Пост ${post.id}: ${err.message}`);
+            await safeNotify(`⏳ Лимит подписки до ${hhmm(limitedUntil)}: сообщения в чате разберу после сброса.`);
+            continue;
+          }
           if (err?.code === 'limit_reached') {
             await tellAbout(
               post,

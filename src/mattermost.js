@@ -98,6 +98,11 @@ export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleep
     // Весь тред по id любого его поста: order — id, posts — сами посты по id.
     thread: (postId) => api(`/posts/${postId}/thread`),
 
+    // Треды, на которые я подписан (писал в них или меня звали), с ответами после since (мс).
+    // ponytail: первые сто, новые первыми. Больше ста живых тредов за одно окно - листать по before.
+    myThreads: (teamId, since) =>
+      api(`/users/me/teams/${teamId}/threads?since=${since}&per_page=100&extended=false`),
+
     // Поиск постов по словам в одной команде: Mattermost ищет только в каналах, где ты состоишь.
     searchPosts: (teamId, terms) =>
       api(`/teams/${teamId}/posts/search`, { method: 'POST', body: { terms, is_or_search: false, per_page: 100 } }),

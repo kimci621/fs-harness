@@ -54,14 +54,45 @@ export function saveState(root = STATE_ROOT, state) {
 // @логин целиком: «@amir» не должен ловиться в «@amirov» и «@amir.petrov».
 const mentionRe = (username) => new RegExp(`@${username.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}(?![a-z0-9._-])`, 'i');
 
+// Ответы, которые ждут меня в треде: всё, что написали после моей последней реплики.
+// Тред мой - берём каждый ответ. Чужой - только подряд от того, кто ответил мне первым:
+// дальше люди говорят между собой.
+export function repliesToMe(posts, { me, since = 0, handled = {} }) {
+  const live = posts.filter((p) => !p.type && !p.delete_at).sort((a, b) => a.create_at - b.create_at);
+  const mine = live.findLastIndex((p) => p.user_id === me.id);
+  const tail = live.slice(mine + 1);
+  const ownRoot = live.some((p) => !p.root_id && p.user_id === me.id);
+  const other = tail.findIndex((p) => p.user_id !== tail[0].user_id);
+  const talk = mine < 0 ? 0 : other < 0 ? tail.length : other;
+  const re = mentionRe(me.username);
+  return tail.filter((p, i) => p.root_id && p.create_at > since && !handled[p.id] && (ownRoot || i < talk || re.test(p.message ?? '')));
+}
+
+// Ответы без @логина в старых тредах: корня в окне нет, поэтому идём по списку своих тредов.
+// seen (корень → время последнего ответа) держит вызывающий: разобранный тред второй раз не читаем.
+async function threadReplies(mm, teams, { me, since, handled, seen }) {
+  const found = [];
+  for (const team of teams) {
+    for (const t of (await mm.myThreads(team.id, since)).threads ?? []) {
+      if (t.last_reply_at <= since || seen.get(t.id) === t.last_reply_at) continue;
+      const hits = repliesToMe(Object.values((await mm.thread(t.id)).posts), { me, since, handled });
+      if (hits.length) found.push(...hits);
+      else seen.set(t.id, t.last_reply_at);
+    }
+  }
+  return found;
+}
+
 // Новые упоминания владельца: прямые @логин, ответы в его тредах и всё, что пришло в личку.
 // Опрашиваются каналы с непрочитанными упоминаниями плюс все личные: в личке счётчик не нужен.
 // Счётчик здесь не гасится: канал виден циклу, только пока mention_count > 0, и обнулить его
 // можно лишь когда окно этого канала разобрано целиком. Решает это слушатель, поэтому вместе
 // с постами возвращается counted — каналы, попавшие в опрос по счётчику.
-export async function collectMentions(mm, { me, since = 0, handled = {}, limit = 50 } = {}) {
+// seenThreads задан - берём ещё и ответы в старых тредах (автономный режим).
+export async function collectMentions(mm, { me, since = 0, handled = {}, limit = 50, seenThreads = null } = {}) {
   const byMentionCount = new Set();
-  for (const team of await mm.teams()) {
+  const teams = await mm.teams();
+  for (const team of teams) {
     for (const m of await mm.channelMembers(team.id)) {
       if (Number(m.mention_count) > 0) byMentionCount.add(m.channel_id);
     }
@@ -77,14 +108,14 @@ export async function collectMentions(mm, { me, since = 0, handled = {}, limit =
     window.push(...Object.values(data.posts));
   }
 
-  // ponytail: корни своих тредов берём только из того же окна — ответ в старом треде,
-  // чей корень за границей since, не находится. Апгрейд: дочитывать корень через mm.getPost.
+  // Корни своих тредов берём из того же окна; ответы в старых тредах добирает threadReplies.
   const myRoots = new Set(window.filter((p) => p.user_id === me.id).map((p) => p.id));
   const re = mentionRe(me.username);
-  const found = window
+  const direct = window
     .filter((p) => p.user_id !== me.id && !p.type && !p.delete_at && p.create_at > since && !handled[p.id])
-    .filter((p) => re.test(p.message ?? '') || dms.has(p.channel_id) || (p.root_id && myRoots.has(p.root_id)))
-    .sort((a, b) => a.create_at - b.create_at);
+    .filter((p) => re.test(p.message ?? '') || dms.has(p.channel_id) || (p.root_id && myRoots.has(p.root_id)));
+  const old = seenThreads ? await threadReplies(mm, teams, { me, since, handled, seen: seenThreads }) : [];
+  const found = [...new Map([...old, ...direct].map((p) => [p.id, p])).values()].sort((a, b) => a.create_at - b.create_at);
   return { posts: found.slice(-limit), counted: [...byMentionCount] };
 }
 
@@ -122,15 +153,16 @@ export function sanitizeIntent(raw) {
 // Осечка самого агента (упал, ответил текстом, вернул мусор) — это fyi: предохранитель
 // схемы, после которого ни одна ветка действий не запускается. Сломанная конфигурация
 // (битый шаблон, не переданный runAgent) под предохранитель не попадает: такое надо
-// чинить, а не тихо отвечать fyi неделю подряд.
-export async function classifyMention(text, { runAgent, cwd } = {}) {
+// чинить, а не тихо отвечать fyi неделю подряд. onFail узнаёт об осечке: без него просьба терялась молча.
+export async function classifyMention(text, { runAgent, cwd, onFail } = {}) {
   if (typeof runAgent !== 'function') throw new TypeError('classifyMention: не передан runAgent');
   const { text: prompt } = renderTemplate('classify-mention', { text: String(text ?? '') });
   try {
     const { response } = await runAgent({ prompt, cwd });
     const body = String(response ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     return sanitizeIntent(JSON.parse(body));
-  } catch {
+  } catch (err) {
+    onFail?.(err);
     return FYI();
   }
 }
