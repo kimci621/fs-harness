@@ -143,6 +143,9 @@ export const DEFAULTS = {
     fallbackContact: '@emil.latypov',
     restartBackoffSeconds: [30, 60, 120, 300],
   },
+  // Дела автономного режима (fsh up --auto). issue - чем заполнить задачу, которую завели по просьбе
+  // из чата: тип для поломки и для остального, компонент; set - обязательные поля типа task, «Поле=значение».
+  auto: { issue: { bug: 'Bug', task: 'Task', component: '', set: [] } },
   // Флоу задачи в Jira для task start/submit. startStatus — куда start переводит задачу (пусто — не трогает);
   // requiredFields — поля, без которых submit не отправит в ревью; selfFields — поля-пользователи,
   // которые submit заполняет мной, если пусты; mrBlocks — заголовки, обязательные в описании MR.
@@ -274,6 +277,12 @@ export function projectByDir(cfgV2, cwd) {
   return Object.entries(cfgV2.projects ?? {}).find(([, p]) => p.dir && same(p.dir))?.[0] ?? '';
 }
 
+// Проект конфига по пути репозитория в GitLab; repo: null - активный.
+export function projectByRepo(cfg, repo) {
+  if (!repo) return cfg.activeProject ?? '';
+  return Object.entries(cfg.projects ?? {}).find(([, p]) => (p.repo || originOf(p.dir)?.repo) === repo)?.[0] ?? '';
+}
+
 // Резолв проекта и его связанного бэкенда.
 export function resolveProject(cfgV2, name) {
   const opts = typeof name === 'object' && name !== null ? name : { project: name };
@@ -349,6 +358,12 @@ export function loadConfig(env = process.env, { project, file, cwd } = {}) {
     review: { ...DEFAULTS.review, ...(v2.review || {}), ...(p.review || {}) },
     automation: { ...DEFAULTS.automation, ...(v2.automation || {}), ...(p.automation || {}) },
     mentions: { ...DEFAULTS.mentions, ...(v2.mentions || {}), ...(p.mentions || {}) },
+    auto: {
+      ...DEFAULTS.auto,
+      ...(v2.auto || {}),
+      ...(p.auto || {}),
+      issue: { ...DEFAULTS.auto.issue, ...(v2.auto?.issue || {}), ...(p.auto?.issue || {}) },
+    },
     taskFlow: { ...DEFAULTS.taskFlow, ...(v2.taskFlow || {}), ...(p.taskFlow || {}) },
     telegram: { ...DEFAULTS.telegram, ...(v2.telegram || {}), ...(p.telegram || {}) },
     mattermost: {

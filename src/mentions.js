@@ -4,6 +4,8 @@ import { STATE_ROOT, isPaused } from './pause.js';
 import { ISSUE_KEY } from './jira.js';
 import { renderTemplate } from './prompts.js';
 import { readSecret } from './secrets.js';
+import { projectByRepo } from './config.js';
+import { chatRef } from './auto-chat.js';
 import {
   buildQaPrompt, fetchJiraTask, findTaskBranch, formatBugAlert, getBranchDiffStat,
   parseQaResponse, runQaAgent, runQaDeploy, splitMessage,
@@ -119,7 +121,7 @@ export async function collectMentions(mm, { me, since = 0, handled = {}, limit =
   return { posts: found.slice(-limit), counted: [...byMentionCount] };
 }
 
-const KINDS = ['question', 'deploy', 'urgent-fix', 'fyi'];
+const KINDS = ['question', 'review', 'task', 'deploy', 'urgent-fix', 'fyi'];
 const URGENCIES = ['low', 'high'];
 // Ветка идёт в git и glab аргументом: лидирующий дефис там становится флагом,
 // а «..» — диапазоном ревизий, поэтому и то и другое отбрасывается вместе с посторонними символами.
@@ -127,6 +129,14 @@ const BRANCH_RE = /^[\w./-]{1,100}$/;
 const okBranch = (b) => BRANCH_RE.test(b) && !b.startsWith('-') && !b.includes('..');
 
 const FYI = () => ({ kind: 'fyi', taskKey: null, branch: null, slot: 1, backend: false, urgency: 'low' });
+
+// MR берутся из самого текста, а не из ответа классификатора: номер модель может выдумать.
+// repo: null - короткая запись «!123», это MR проекта слушателя.
+export function mrRefs(text) {
+  const refs = [...String(text ?? '').matchAll(/https?:\/\/[^/\s]+\/([\w./-]+?)\/-\/merge_requests\/(\d+)|(?:^|\s)!(\d{1,6})\b/g)]
+    .map((m) => ({ repo: m[1] ?? null, iid: Number(m[2] ?? m[3]) }));
+  return [...new Map(refs.map((r) => [`${r.repo}!${r.iid}`, r])).values()];
+}
 
 // Единственное место, где значения из чата становятся доверенными: всё, что не прошло
 // проверку, схлопывается в безопасный дефолт, поля сверх схемы не проходят вовсе.
@@ -201,6 +211,8 @@ const refusal = (cfg) => {
 export async function handleMention(post, intent, deps) {
   const {
     cfg, mm, me, allowed = new Set(), projectDir, enqueueFix,
+    // Очередь автономного режима. Её нет - человек за машиной, и такие просьбы остаются ему.
+    putWork = null,
     stateRoot = STATE_ROOT,
     jira,
     agent = runQaAgent,
@@ -213,12 +225,13 @@ export async function handleMention(post, intent, deps) {
     for (const chunk of splitMessage(text)) await mm.post(post.channel_id, chunk, { rootId });
   };
 
-  if (intent.kind === 'fyi') {
+  const forQueue = intent.kind === 'review' || intent.kind === 'task';
+  if (intent.kind === 'fyi' || (forQueue && !putWork)) {
     await mm.react(me.id, post.id, 'eyes');
     return { action: 'fyi', replied: false };
   }
 
-  const writing = intent.kind === 'deploy' || intent.kind === 'urgent-fix';
+  const writing = ['deploy', 'urgent-fix', 'task'].includes(intent.kind);
   // Стоп-файл проверяется до всего остального и его ошибку мы не глушим:
   // выключатель, который открывается при сбое stat, не выключатель.
   if (writing && isPaused(stateRoot)) return { action: 'paused', replied: false };
@@ -226,6 +239,33 @@ export async function handleMention(post, intent, deps) {
   if (writing && !allowed.has(post.user_id)) {
     await reply(refusal(cfg));
     return { action: 'declined', replied: true };
+  }
+
+  // Ответ придёт в этот же тред, когда дело сделают; пока - реакция «увидел».
+  if (intent.kind === 'review') {
+    const own = mrRefs(post.message);
+    // «Глянь ещё раз» пишут ответом: ссылка тогда в начале треда.
+    const refs = own.length || !post.root_id ? own : mrRefs((await mm.getPost(post.root_id))?.message);
+    const jobs = refs.map((r) => ({ ...r, project: projectByRepo(cfg, r.repo) }));
+    if (!jobs.length) {
+      await reply('Не понял, какой MR смотреть: кинь ссылку.');
+      return { action: 'review-unclear', replied: true };
+    }
+    const alien = jobs.filter((j) => !j.project);
+    if (alien.length) await reply(`${alien.map((j) => `${j.repo}!${j.iid}`).join(', ')}: этого репозитория у меня нет, без меня не посмотрю. Вернусь и гляну.`);
+    for (const { project, iid } of jobs.filter((j) => j.project)) {
+      putWork({ key: `review:${project}!${iid}`, kind: 'review', lane: 'long', project, iid, title: `Ревью !${iid}`, chat: chatRef(post) });
+    }
+    await mm.react(me.id, post.id, 'eyes');
+    return { action: 'review', replied: alien.length > 0 };
+  }
+
+  if (intent.kind === 'task') {
+    putWork(intent.taskKey
+      ? { key: `task:${intent.taskKey}`, kind: 'task', lane: 'long', issue: intent.taskKey, title: intent.taskKey, chat: chatRef(post) }
+      : { key: `issue:${post.id}`, kind: 'issue', lane: 'chat', title: 'Задача по просьбе из чата', chat: chatRef(post) });
+    await mm.react(me.id, post.id, 'eyes');
+    return { action: 'task', replied: false };
   }
 
   // Контур задач ограничивает только пишущие действия: вопрос — это чтение, на него отвечаем

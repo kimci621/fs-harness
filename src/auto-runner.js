@@ -1,6 +1,7 @@
 import { failJob, finishJob, nextJob } from './auto-queue.js';
 import { askOwner } from './asks.js';
 import { escapeHtml } from './tgbot.js';
+import { isPaused } from './pause.js';
 
 const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
 export const hhmm = (ms) => new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -55,7 +56,8 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
   }
 
   async function runLane(lane) {
-    for (let job; !signal.aborted && (job = nextJob(stateRoot, lane, { now: now() }));) await runOne(job);
+    // Стоп-файл поднят - новое дело не берём, начатое доделываем.
+    for (let job; !signal.aborted && !isPaused(stateRoot) && (job = nextJob(stateRoot, lane, { now: now() }));) await runOne(job);
   }
 
   return {

@@ -6,6 +6,7 @@ import { buildDigest } from '../digest.js';
 import { runQaAgent, runQaDeploy, splitMessage } from './qa-bot.js';
 import { permalink } from './mm.js';
 import { hhmm } from '../auto-runner.js';
+import { putJob } from '../auto-queue.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -128,6 +129,9 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     state.handled[post.id].fix = { mr: res?.mr ?? null, crossReviewSkipped: res?.cross_review?.skipped ?? null };
     save();
   };
+
+  // Долгие просьбы: дело на диск, разбирает его watch, слушатель идёт дальше.
+  const putWork = auto ? (job) => putJob(stateRoot, { project: cfg.activeProject, asked: true, ...job }, { now: now() }) : null;
 
   const contact = mentionsCfg.fallbackContact || '';
   const reply = async (post, text) => {
@@ -256,7 +260,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
             await safeNotify(`🙋 Не разобрал сообщение в чате, посмотри сам: ${await permalink(ctx, post.id, post.channel_id) ?? post.id}\n${miss.message}`);
           }
           const res = await handle(post, intent, {
-            cfg, mm, me, allowed, projectDir, enqueueFix, stateRoot, jira: ctx.jira, agent, deploy,
+            cfg, mm, me, allowed, projectDir, enqueueFix, putWork, stateRoot, jira: ctx.jira, agent, deploy,
           });
           // Пришло при поднятом стоп-файле — значит не обработано: пометить его нельзя,
           // иначе после resume просьба так и останется без ответа. Автору говорим один раз.
