@@ -22,7 +22,9 @@ export function gitProbe(projectDir) {
     const { source_branch: src, target_branch: tgt } = mr;
     git(['fetch', 'origin', `${src}:refs/remotes/origin/${src}`, `${tgt}:refs/remotes/origin/${tgt}`]);
     const files = conflictingFiles(projectDir, `origin/${tgt}`, `origin/${src}`);
-    return { conflicts: files.length, files, behind: behindCount(git, src, tgt) };
+    // Последний свой коммит ветки: мержи target движением MR не считаются.
+    const moved_at = git(['log', '-1', '--no-merges', '--format=%cI', `origin/${tgt}..origin/${src}`], undefined, { allowFail: true }) || null;
+    return { conflicts: files.length, files, behind: behindCount(git, src, tgt), moved_at };
   };
 }
 

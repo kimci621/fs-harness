@@ -29,21 +29,30 @@ export function writeSnapshot(file, snap) {
 
 const firstLine = (s) => String(s ?? '').split('\n').find((l) => l.trim())?.trim() ?? '';
 
+// Когда MR последний раз двигался: реплика человека, свой коммит или создание.
+const movedAt = (mr, discussions, commitAt) => [
+  mr.created_at, commitAt, ...discussions.flatMap((d) => (d.notes ?? []).filter((n) => !n.system).map((n) => n.created_at)),
+].map((d) => Date.parse(d ?? '')).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), 0) || null;
+
 // Снимок моих открытых MR без черновиков: треды, ждущие моего ответа, файлы конфликта, отставание.
-// probe(mr) → {files, behind} считает git локально; нет probe — эти поля null.
-export async function snapshot(ctx, { probe = null, prev = null } = {}) {
+// probe(mr) → {files, behind, moved_at} считает git локально; нет probe — эти поля null.
+// staleDays — после скольких дней тишины MR считается застрявшим (только автономный режим).
+export async function snapshot(ctx, { probe = null, prev = null, staleDays = 0, now = Date.now() } = {}) {
   const { mrs } = await cmdMRS(ctx.g, ctx.repo, { asObject: true, author: 'me' });
   const me = (await ctx.g.me())?.username;
   const mine = mrs.filter((m) => !m.draft);
   const rows = await mapLimit(mine, 4, async (mr) => {
-    const threads = awaitingReply(openThreads(await ctx.g.getDiscussions(ctx.repo, mr.iid)), me).map((t) => {
+    const discussions = (await ctx.g.getDiscussions(ctx.repo, mr.iid)) ?? [];
+    const threads = awaitingReply(openThreads(discussions), me).map((t) => {
       const last = t.notes.at(-1) ?? {};
       return { id: t.id, last: last.created_at ?? null, author: last.author ?? '?', text: firstLine(last.body) };
     });
     const git = probe ? probe(mr) : {};
+    const moved = movedAt(mr, discussions, git.moved_at);
     return {
       iid: mr.iid, title: mr.title, url: mr.web_url, branch: mr.source_branch, target: mr.target_branch,
       threads, files: git.files ?? null, behind: git.behind ?? null,
+      moved_at: moved, stale: Boolean(staleDays && moved && now - moved > staleDays * 86_400_000),
     };
   });
   // Не посчитался MR — держим прошлое состояние, иначе следующий опрос выдал бы его старое за новое.
@@ -69,7 +78,9 @@ export function diffSnapshots(prev, next, { behindThreshold = DEFAULT_BEHIND_THR
     const seen = new Map((old?.threads ?? []).map((t) => [t.id, t.last]));
     const threads = mr.threads.filter((t) => !seen.has(t.id) || seen.get(t.id) !== t.last);
     const conflict = mr.files?.length && !old?.files?.length ? mr.files : null;
-    const behind = mr.behind >= behindThreshold && !(old?.behind >= behindThreshold) ? mr.behind : null;
+    // Застрявший MR от target не догоняем; ожил — отставание снова новость.
+    const over = (m) => m?.behind >= behindThreshold && !m.stale;
+    const behind = over(mr) && !over(old) ? mr.behind : null;
     if (threads.length || conflict || behind != null) {
       const { iid, title, url, branch, target } = mr;
       events.push({ iid, title, url, branch, target, threads, conflict, behind });
@@ -78,10 +89,18 @@ export function diffSnapshots(prev, next, { behindThreshold = DEFAULT_BEHIND_THR
   return events;
 }
 
+// Отпечаток работы по MR или null, если её нет. По нему сверка узнаёт уже сделанное.
+export function workPrint(mr, { behindThreshold = DEFAULT_BEHIND_THRESHOLD } = {}) {
+  const conflict = mr.files?.length > 0;
+  const behind = !mr.stale && mr.behind >= behindThreshold;
+  if (!mr.threads.length && !conflict && !behind) return null;
+  return JSON.stringify([mr.threads.map((t) => [t.id, t.last]), conflict ? mr.files : [], behind]);
+}
+
 // Один опрос: снимок → дифф. Уведомляет вызывающий, ничего не запускает.
-export async function pollOnce({ ctx, probe = null, file = stateFile(ctx.repo), behindThreshold } = {}) {
+export async function pollOnce({ ctx, probe = null, file = stateFile(ctx.repo), behindThreshold, staleDays } = {}) {
   const prev = readSnapshot(file);
-  const next = await snapshot(ctx, { probe, prev });
+  const next = await snapshot(ctx, { probe, prev, staleDays });
   const events = diffSnapshots(prev, next, { behindThreshold });
   const { errors, ...toSave } = next;
   writeSnapshot(file, toSave);

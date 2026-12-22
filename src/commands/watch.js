@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { pollOnce, daemonSecretIssues, DEFAULT_BEHIND_THRESHOLD } from '../watch.js';
+import { pollOnce, daemonSecretIssues, workPrint, DEFAULT_BEHIND_THRESHOLD } from '../watch.js';
 import { getTelegramTarget } from '../notify.js';
 import { sendButtons, sendMessage, formatWatchEvent, fixButtons, issueFixButton, stripHtml, formatResolveAllTelegram, escapeHtml } from '../tgbot.js';
 import { cmdResolveAll } from './resolve-all.js';
@@ -14,6 +14,9 @@ import { createCtx } from '../registry.js';
 import { listAuto, advanceTask } from '../auto.js';
 import { CliError } from '../errors.js';
 import { runWaits } from '../waits.js';
+import { putJob } from '../auto-queue.js';
+import { createRunner } from '../auto-runner.js';
+import { resolveMrJob } from '../auto-jobs.js';
 
 const BOT_STATE_ROOT = path.join(homedir(), '.local', 'state', 'fs-harness');
 
@@ -30,6 +33,8 @@ export function retryDelayMs(res, iid) {
   return Math.max(RETRY_DELAY_MS, ...bad.map((s) => (s.retry_after ?? 0) * 1000));
 }
 
+const behindThresholdOf = (cfg) => Number(cfg?.watch?.behindThreshold) || DEFAULT_BEHIND_THRESHOLD;
+
 // fsh watch — один опрос моих MR: новые треды ко мне, появившийся конфликт, отставание через порог.
 // Только уведомляет: одно сообщение на MR с кнопкой resolve-all для fsh bot. Очередь и воркер не трогает.
 export async function cmdWatch(ctx, { json, asObject, file, probe, autoResolve, stateRoot = BOT_STATE_ROOT, fetchImpl = fetch } = {}) {
@@ -39,7 +44,9 @@ export async function cmdWatch(ctx, { json, asObject, file, probe, autoResolve, 
   const { first, events, errors, snapshot } = await pollOnce({
     ctx,
     probe: usedProbe,
-    behindThreshold: Number(ctx.cfg?.watch?.behindThreshold) || DEFAULT_BEHIND_THRESHOLD,
+    behindThreshold: behindThresholdOf(ctx.cfg),
+    // Застрявшие MR считаются только в автономном режиме: человек за машиной решает сам.
+    staleDays: autoResolve === true ? Number(ctx.cfg?.watch?.staleDays ?? 14) : 0,
     ...(file ? { file } : {}),
   });
 
@@ -65,7 +72,7 @@ export async function cmdWatch(ctx, { json, asObject, file, probe, autoResolve, 
   }
 
   const result = { ok: true, first, mrs: snapshot.mrs.length, events, errors, git: Boolean(usedProbe), notified };
-  if (asObject) return result;
+  if (asObject) return { ...result, rows: snapshot.mrs };
   if (json) {
     console.log(JSON.stringify(result, null, 2));
     return result;
@@ -173,10 +180,9 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         return say(cfg, `${text}\n\n🙋 Сам больше не возьмусь: снова возьму только на новой реплике или новом конфликте.\n${how}`, buttons);
       };
       try {
-        // crossReview только по флагу --auto-resolve: его ставит fsh up --auto, когда владельца
-        // нет. watch.autoResolve в конфиге мог включить человек за машиной — ему двадцать минут
-        // my-review на каждый разбор не нужны.
-        const res = await resolveAll(makeCtx(cfg), { only: [e.iid], yes: true, asObject: true, signal: ac.signal, crossReview: forceResolve });
+        // Кросс-ревью здесь нет: watch.autoResolve включает человек за машиной, двадцать минут
+        // my-review на каждый разбор ему не нужны. Без владельца (fsh up --auto) работает очередь ниже.
+        const res = await resolveAll(makeCtx(cfg), { only: [e.iid], yes: true, asObject: true, signal: ac.signal, crossReview: false });
         const text = formatResolveAllTelegram(res, e.iid);
         if (!text.startsWith('❌')) return await say(cfg, text);
         const n = queued.get(key);
@@ -194,7 +200,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           } catch (err) {
             return log(`${stamp()} ${cfg.repo}: повтор !${e.iid} отменён — конфиг не читается: ${err.message}`);
           }
-          if (fresh.watch?.enabled === false || !(forceResolve || fresh.watch?.autoResolve)) return log(`${stamp()} ${cfg.repo}: повтор !${e.iid} отменён — autoResolve выключен`);
+          if (fresh.watch?.enabled === false || !fresh.watch?.autoResolve) return log(`${stamp()} ${cfg.repo}: повтор !${e.iid} отменён — autoResolve выключен`);
           autoResolve(fresh, e, n + 1);
         }, delay));
       } catch (err) {
@@ -204,6 +210,28 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         queued.delete(key);
       }
     });
+  };
+  // Автономный режим: владельца нет, поэтому дела лежат на диске и повторяются, пока не выйдут.
+  const runner = forceResolve ? createRunner({
+    stateRoot, loadCfg, env, makeCtx, say, now, signal: ac.signal,
+    log: (m) => log(`${stamp()} ${m}`),
+    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), ...deps.handlers },
+    retryButtons: (cfg, job) => (job.kind === 'mr' && (cfg.telegram?.allowed_user_ids ?? []).length
+      ? fixButtons(job.iid, issueFixButton(stateRoot, { project: cfg.activeProject ?? '', repo: cfg.repo, iid: job.iid }), '🔁 Повторить')
+      : undefined),
+  }) : null;
+  const mrJob = (cfg, mr, more) => ({
+    key: `mr:${cfg.repo}!${mr.iid}`, kind: 'mr', lane: 'mr', project: cfg.activeProject, repo: cfg.repo,
+    iid: mr.iid, title: `!${mr.iid} ${mr.title ?? ''}`.trim(), url: mr.url ?? '', ...more,
+  });
+  // События - сразу. Потом сверка: работа, что осталась в снимке без дела, тоже встаёт в очередь.
+  const queueMrs = (cfg, { events, rows = [] }) => {
+    const print = (iid) => {
+      const row = rows.find((r) => r.iid === iid);
+      return row ? workPrint(row, { behindThreshold: behindThresholdOf(cfg) }) : null;
+    };
+    for (const e of events) putJob(stateRoot, mrJob(cfg, e, { print: print(e.iid), asked: true }), { now: now() });
+    for (const row of rows) if (print(row.iid)) putJob(stateRoot, mrJob(cfg, row, { print: print(row.iid) }), { now: now(), fresh: false });
   };
   let lastGc = 0;
   let lastWaits = -Infinity;
@@ -263,7 +291,8 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         try {
           const r = await poll(makeCtx(cfg), { asObject: true, autoResolve: forceResolve });
           log(`${stamp()} ${cfg.repo}: MR с событиями ${r.events.length}, отправлено ${r.notified}`);
-          if (forceResolve || cfg.watch?.autoResolve) for (const e of r.events) autoResolve(cfg, e);
+          if (runner) queueMrs(cfg, r);
+          else if (cfg.watch?.autoResolve) for (const e of r.events) autoResolve(cfg, e);
         } catch (err) {
           // Опрос одного проекта упал — это не повод ронять демон: сеть моргает, токены протухают.
           log(`${stamp()} ${cfg.repo || name}: опрос упал — ${err.message}`);
@@ -326,6 +355,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           }
         }
       }
+      runner?.kick('mr');
       // Ожидания ответов (fsh wait) — тем же процессом, раз в 5 минут.
       if (!stopped && now() - lastWaits >= 300_000) {
         lastWaits = now();
@@ -346,6 +376,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
     process.off('SIGTERM', stop);
   }
   await chain;
+  await runner?.idle();
   for (const cancel of retries.values()) cancel();
   retries.clear();
   log(`${stamp()} watcher остановлен.`);
