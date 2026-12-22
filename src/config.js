@@ -74,7 +74,9 @@ export const DEFAULTS = {
     opus: { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'opus', '--effort', 'xhigh'], fallback: 'opencode' },
     // Профили уровней сложности (tiers ниже). fallback — профиль, на который ран уходит
     // при рейт-лимите: кончился лимит claude — задачу доделывает opencode.
-    'opus-high': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'opus', '--effort', 'high'], fallback: 'opencode' },
+    'opus-high': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'claude-opus-5-6', '--effort', 'high'], fallback: 'opencode' },
+    // Рабочая лошадь автономного режима: opus 5.6 со средним reasoning effort.
+    'opus-medium': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'claude-opus-5-6', '--effort', 'medium'] },
     'sonnet-xhigh': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'sonnet', '--effort', 'xhigh'], fallback: 'opencode' },
     'sonnet-low': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'sonnet', '--effort', 'low'], fallback: 'opencode' },
     'agy-high': { bin: 'agy', family: 'agy', args: ['--dangerously-skip-permissions', '--model', 'gemini-3.8-flash-high'] },
@@ -135,6 +137,8 @@ export const DEFAULTS = {
       'anatoliy_konev', 'nata_lio', 'valeriya.lisitskaya', 'viktor.grishchenko',
     ],
     maxFixesPerDay: 10,
+    // Срочный фикс идёт в origin без человека, поэтому агент у него свой и сильнее общего.
+    fixAgent: 'opus-high',
     onVacationUntil: '2026-12-27',
     fallbackContact: '@emil.latypov',
     restartBackoffSeconds: [30, 60, 120, 300],

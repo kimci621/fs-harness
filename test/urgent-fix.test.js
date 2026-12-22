@@ -524,6 +524,20 @@ test('makeRunFix: слушатель запускает действие без 
   assert.equal(seen[0].opts.projectDir, '/tmp/p');
 });
 
+test('makeRunFix: mentions.fixAgent сильнее общего cfg.agent', async () => {
+  const seen = [];
+  const run = async (spec, c, args, opts) => { seen.push(opts.agent); return { ok: true }; };
+  const call = (cfg) => makeRunFix(ctxWith(), {}, { run })({ post: POST, intent: INTENT, cfg, projectDir: '/tmp/p' });
+
+  await call(cfgWith({ agent: 'opus-medium', mentions: { fixAgent: 'opus-high' } }));
+  await call(cfgWith({ agent: 'opus-medium' }));
+  await makeRunFix(ctxWith(), { agent: 'cc' }, { run })({
+    post: POST, intent: INTENT, cfg: cfgWith({ agent: 'opus-medium', mentions: { fixAgent: 'opus-high' } }), projectDir: '/tmp/p',
+  });
+
+  assert.deepEqual(seen, ['opus-high', 'opus-medium', 'cc'], 'fixAgent → cfg.agent → явный opts.agent');
+});
+
 test('makeRunFix: --no-judge у слушателя не отключает приёмку фикса', async () => {
   const seen = [];
   const runFix = makeRunFix(ctxWith(), { agent: 'cc', noJudge: true }, { run: async (spec, c, args, opts) => { seen.push(opts); return { ok: true }; } });

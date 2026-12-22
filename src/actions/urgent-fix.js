@@ -276,7 +276,8 @@ export function makeRunFix(ctx, opts = {}, { run = runActionCLI } = {}) {
     projectDir,
     post,
     intent,
-    agent: opts.agent || cfg?.agent || EXEC_AGENT,
+    // Фикс уезжает в origin без человека: агент у него свой (mentions.fixAgent) и сильнее общего.
+    agent: opts.agent || cfg?.mentions?.fixAgent || cfg?.agent || EXEC_AGENT,
     yes: true,
     asObject: true,
   });

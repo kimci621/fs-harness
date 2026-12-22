@@ -258,6 +258,7 @@ mentions:
     - valeriya.lisitskaya
     - viktor.grishchenko
   maxFixesPerDay: 10
+  fixAgent: 'opus-high'
   onVacationUntil: '2026-12-27'
   fallbackContact: '@emil.latypov'
   restartBackoffSeconds: [30, 60, 120, 300]
