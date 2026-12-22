@@ -22,6 +22,7 @@ import { fmtDuration, hhmmss } from './format.js';
 import { getTelegramTarget, postTelegram, runMessage } from './notify.js';
 import { approvalNonce, sendApprovalRequest } from './tgbot.js';
 import { CliError } from './errors.js';
+import { assertNoLimit, isLimitText, limitError, limitKey, limitLine, limitUntil, rememberLimit } from './limits.js';
 
 export { ISOLATION_MODES };
 export const JUDGE_GATES = ['pre-push', 'advisory', 'none'];
@@ -119,6 +120,7 @@ export async function spawnSession(x, text, { resume = false, agentName, session
   let resultText = null;
   let lastEnvelope = null;
   let agentError = null;
+  let lastActivity = '';
   proc.events.on((ev) => {
     if (ev.t !== 'log') return;
     if (ev.stream === 'stderr') errOut.push(ev.text);
@@ -136,6 +138,7 @@ export async function spawnSession(x, text, { resume = false, agentName, session
         return;
       }
       if (activity) {
+        lastActivity = activity;
         emit({ t: 'log', stream: 'activity', text: activity });
         return;
       }
@@ -170,17 +173,17 @@ export async function spawnSession(x, text, { resume = false, agentName, session
       duration_ms: durationMs,
     };
   }
+  // Лимит подписки claude приходит итогом потока, а не в stderr: ответом агента он не является.
+  const limitResult = lastEnvelope?.is_error && isLimitText(resultText);
   // Ошибка в потоке — провал при любом коде выхода, и её текст объясняет причину лучше кода.
-  if (!done.ok || agentError) {
+  if (!done.ok || agentError || limitResult) {
     if (sessionKey === 'main') x.sessionId = x.sessions.main ?? null;
     const how = done.signal ? `прерван (${done.signal})` : agentError ? `ответил ошибкой: ${agentError}` : `завершился с кодом ${done.code}`;
     const where = ws?.created ? `\nWorktree сохранён: ${ws.dir}` : '';
-    const combined = [...errOut, ...out].join('\n');
-    if (/rate.?limit|429|overloaded/i.test(combined)) {
-      const retryAfter = extractRetryAfter(combined);
-      const err = new CliError(`Агент ${agent.name} превысил рейт-лимит (retry after ${retryAfter}s).${where}`, 1, 'agent_rate_limited');
-      err.retry_after = retryAfter;
-      err.transient = true;
+    const combined = [...errOut, ...out, resultText ?? '', lastActivity].join('\n');
+    if (isLimitText(combined)) {
+      const err = limitError(`Агент ${agent.name} упёрся в лимит провайдера: ${limitLine(combined)}.${where}`, combined, 'agent_rate_limited');
+      if (x.opts?.limitsRoot) rememberLimit(limitKey(x.opts.cfg, agent.name), { until: err.limit_until, text: limitLine(combined) }, { root: x.opts.limitsRoot });
       err.keepWorktree = true;
       throw err;
     }
@@ -195,15 +198,8 @@ export async function spawnSession(x, text, { resume = false, agentName, session
   return resultText ?? out.join('\n');
 }
 
-// Извлечение retry_after из текста ошибки провайдера (в секундах)
-export function extractRetryAfter(text) {
-  const mSec = String(text ?? '').match(/retry.?(?:after|in)\s*:?\s*(\d+)\s*(?:s|sec|seconds?)/i);
-  if (mSec) return parseInt(mSec[1], 10);
-  const mMin = String(text ?? '').match(/retry.?(?:after|in)\s*:?\s*(\d+)\s*(?:m|min|minutes?)/i);
-  if (mMin) return parseInt(mMin[1], 10) * 60;
-  // ponytail: дефолт 30 минут (1800с), если провайдер не указал явный интервал
-  return 1800;
-}
+// Через сколько секунд повторить после лимита провайдера.
+export const extractRetryAfter = (text) => limitUntil(text, 0) / 1000;
 
 // Движок действия. Порядок фаз один на все действия, различия живут в хуках декларации:
 //   resolve target → precheck → (skip?) → context → isolate → prompt
@@ -585,6 +581,7 @@ export function runAction(spec, ctx, input, opts = {}) {
       role,
       cfg: opts.cfg,
       profile: opts.judgeProfile,
+      limitsRoot: opts.limitsRoot,
       signal: ac.signal,
       makeProvider: opts.makeProvider, // шов для тестов: судья без сети
       onDelta: (text) => emit({ t: 'delta', text }), // видно, что судья думает, а не завис
@@ -611,6 +608,8 @@ export function runAction(spec, ctx, input, opts = {}) {
   // чтобы resume после revise не уехал не тому агенту.
   async function runAgent(x, { resume = null, agentName = opts.agent, prompt = null, sessionKey = 'main' } = {}) {
     try {
+      // Лимит уже известен по прошлому рану: запуск только сжёг бы попытку.
+      assertNoLimit(limitKey(opts.cfg, agentName), 'agent_rate_limited', { root: opts.limitsRoot });
       return await spawnSession(x, resume ?? prompt ?? x.prompt, { resume: Boolean(resume), agentName, sessionKey });
     } catch (err) {
       // Агент успел поработать: его правки в worktree не выбрасываем даже при провале.
@@ -621,7 +620,16 @@ export function runAction(spec, ctx, input, opts = {}) {
       x.say(`⏳ ${agentName} упёрся в лимит, передаю ${fallback}`);
       delete x.sessions?.[sessionKey];
       if (agentName === opts.agent) opts.agent = fallback;
-      return runAgent(x, { agentName: fallback, prompt: prompt ?? x.prompt, sessionKey });
+      try {
+        return await runAgent(x, { agentName: fallback, prompt: prompt ?? x.prompt, sessionKey });
+      } catch (err2) {
+        // Лимит у обоих: ждём того, кто освободится раньше.
+        if (err2.code === 'agent_rate_limited' && err.limit_until < err2.limit_until) {
+          err2.limit_until = err.limit_until;
+          err2.retry_after = err.retry_after;
+        }
+        throw err2;
+      }
     }
   }
 

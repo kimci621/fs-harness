@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Verdict, VERDICT_SHAPE, extractJson } from './schema.js';
 import { createProvider } from './providers/index.js';
 import { CliError } from '../errors.js';
+import { assertNoLimit, limitKey, rememberLimit } from '../limits.js';
 
 const RUBRIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts', 'judge');
 
@@ -25,24 +26,36 @@ export function pickProfiles(role, cfg, override) {
   return names;
 }
 
+// Чей лимит тратит судья: claude без своего агента - та же подписка, что у исполнителя.
+const judgeLimitKey = (cfg, name, profile) => profile.provider === 'cli' ? limitKey(cfg, profile.agent ?? 'cc')
+  : profile.provider === 'opencode' ? 'opencode' : profile.baseUrl ?? name;
+
 // Вердикт по payload. Бросает на любом провале — вызывающий обязан трактовать
 // это как «не approve»: тихо пропускать нельзя.
-export async function judge({ role, payload, cfg, signal, onDelta, profile: override, makeProvider = createProvider }) {
+export async function judge({ role, payload, cfg, signal, onDelta, limitsRoot, profile: override, makeProvider = createProvider }) {
   const rubric = loadRubric(role);
   const names = pickProfiles(role, cfg, override);
 
   let lastErr;
+  let soonest = null; // лимит, который снимется раньше остальных
   for (const [i, name] of names.entries()) {
     const profile = cfg?.judge?.profiles?.[name];
     if (!profile) {
       throw new CliError(`Профиль судьи "${name}" не описан в judge.profiles.`, 1, 'config_invalid');
     }
+    const key = judgeLimitKey(cfg, name, profile);
     try {
+      assertNoLimit(key, 'judge_rate_limited', { root: limitsRoot });
       return await askOnce({ role, name, profile, rubric, payload, signal, onDelta, makeProvider, cfg });
     } catch (err) {
+      if (err.code === 'judge_rate_limited') {
+        if (limitsRoot && !err.known) rememberLimit(key, { until: err.limit_until, text: err.message }, { root: limitsRoot });
+        if (!soonest || err.limit_until < soonest.limit_until) soonest = err;
+      }
       lastErr = err;
       // Невалидная схема — беда модели, а не бэкенда: другой профиль тут ни при чём.
-      if (err.code === 'judge_schema' || i === names.length - 1) throw err;
+      if (err.code === 'judge_schema') throw err;
+      if (i === names.length - 1) throw soonest ?? err;
     }
   }
   throw lastErr;

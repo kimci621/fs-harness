@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnAgent } from '../../agent/spawn.js';
 import { CliError } from '../../errors.js';
+import { isLimitText, limitError, limitLine } from '../../limits.js';
 
 // Судья через opencode run: подписка OpenCode Go к API напрямую не пускает (нужна сессия opencode).
 // Запуск в пустой папке с opencode.json без инструментов: иначе текст из диффа может запустить shell.
@@ -53,6 +54,7 @@ export function createOpencodeProvider(profile) {
       } finally {
         rmSync(cwd, { recursive: true, force: true });
       }
+      if (failure && isLimitText(failure)) throw limitError(`Судья (${model}) упёрся в лимит: ${limitLine(failure)}.`, failure, 'judge_rate_limited');
       if (failure) throw new CliError(`Судья (${model}): ${failure}`, 1, 'judge_failed');
       if (!done.ok) {
         const how = done.signal ? `прерван (${done.signal})` : `завершился с кодом ${done.code}`;

@@ -2,6 +2,7 @@ import { spawnAgent } from '../../agent/spawn.js';
 import { resolveAgent } from '../../agents.js';
 import { parseClaudeLine } from '../../agent/stream.js';
 import { CliError } from '../../errors.js';
+import { isLimitText, limitError, limitLine } from '../../limits.js';
 
 // Судья через claude CLI: процесс, а не HTTP. По подписке ключ не нужен, но profile.agent
 // уводит судью на другой профиль провайдера (cc, ccq, cco, ccd) вместе с его env и ключом.
@@ -30,9 +31,12 @@ export function createCliProvider(profile, cfg) {
       const env = { ...process.env, CLAUDE_ROUTER_OFF: '1', ...(agent ? agent.env : {}) };
       const run = spawnAgent({ bin, args, input: user, cwd: profile.cwd, env, signal });
       let resultEnvelope = null;
+      const errOut = [];
+      let lastActivity = '';
       run.events.on((ev) => {
         if (ev.t !== 'log') return;
         if (ev.stream === 'stderr') {
+          errOut.push(ev.text);
           onDelta?.(ev.text); // предупреждения claude видны сразу, а не после проверки
           return;
         }
@@ -41,6 +45,7 @@ export function createCliProvider(profile, cfg) {
           resultEnvelope = envelope ?? { result };
           return;
         }
+        if (activity) lastActivity = activity;
         if (activity) onDelta?.(activity);
         else if (passthrough) onDelta?.(passthrough);
       });
@@ -51,9 +56,14 @@ export function createCliProvider(profile, cfg) {
       } catch (err) {
         throw new CliError(`Судья: не удалось запустить ${bin}: ${err.message}`, 1, 'judge_failed');
       }
+      const failed = !done.ok || resultEnvelope?.is_error;
+      const why = [String(resultEnvelope?.result ?? ''), ...errOut, lastActivity].filter(Boolean).join('\n');
+      if (failed && isLimitText(why)) {
+        throw limitError(`Судья: ${bin} упёрся в лимит: ${limitLine(why)}.`, why, 'judge_rate_limited');
+      }
       if (!done.ok) {
         const how = done.signal ? `прерван (${done.signal})` : `завершился с кодом ${done.code}`;
-        throw new CliError(`Судья: ${bin} ${how}.`, 1, 'judge_failed');
+        throw new CliError(`Судья: ${bin} ${how}.${why ? ` ${why.trim().slice(-300)}` : ''}`, 1, 'judge_failed');
       }
       if (!resultEnvelope) {
         throw new CliError(`Судья: ${bin} не вернул результата (--output-format stream-json).`, 1, 'judge_failed');

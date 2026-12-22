@@ -76,7 +76,7 @@ export const DEFAULTS = {
     // при рейт-лимите: кончился лимит claude — задачу доделывает opencode.
     'opus-high': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'claude-opus-5-6', '--effort', 'high'], fallback: 'opencode' },
     // Рабочая лошадь автономного режима: opus 5.6 со средним reasoning effort.
-    'opus-medium': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'claude-opus-5-6', '--effort', 'medium'] },
+    'opus-medium': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'claude-opus-5-6', '--effort', 'medium'], fallback: 'opencode' },
     'sonnet-xhigh': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'sonnet', '--effort', 'xhigh'], fallback: 'opencode' },
     'sonnet-low': { bin: 'claude', args: ['--dangerously-skip-permissions', '--model', 'sonnet', '--effort', 'low'], fallback: 'opencode' },
     'agy-high': { bin: 'agy', family: 'agy', args: ['--dangerously-skip-permissions', '--model', 'gemini-3.8-flash-high'] },

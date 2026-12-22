@@ -3,6 +3,7 @@ import { zodResponseFormat } from 'openai/helpers/zod';
 import { Verdict } from '../schema.js';
 import { readSecret } from '../../secrets.js';
 import { CliError } from '../../errors.js';
+import { isLimitText, limitError } from '../../limits.js';
 
 // Один адаптер на всё OpenAI-совместимое: OpenRouter, DeepSeek, LM Studio.
 // Отличаются только baseUrl, моделью и ключом.
@@ -48,7 +49,9 @@ export function createOpenAIProvider(profile, { makeClient } = {}) {
         if (onDelta) stream.on('content', (delta) => onDelta(delta));
         final = await stream.finalChatCompletion();
       } catch (err) {
-        throw new CliError(`Судья (${profile.baseUrl}, ${profile.model}): ${err.message}`, 1, 'judge_failed');
+        const text = `Судья (${profile.baseUrl}, ${profile.model}): ${err.message}`;
+        if (err.status === 429 || isLimitText(err.message)) throw limitError(text, err.message, 'judge_rate_limited');
+        throw new CliError(text, 1, 'judge_failed');
       }
 
       return {
