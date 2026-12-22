@@ -58,6 +58,11 @@ export function quoteFromChat(text) {
 // changedPaths и dirtyFingerprint живут в cross-review.js рядом с шагом, который их зовёт.
 export { changedPaths, dirtyFingerprint } from '../cross-review.js';
 
+export function isBackend(cfg, projectDir, { backend } = {}) {
+  const dir = expandHome(cfg?.backend?.dir ?? '');
+  return backend === true || Boolean(dir && path.resolve(dir) === path.resolve(projectDir));
+}
+
 export const urgentFixAction = {
   name: 'urgent-fix',
   kind: 'action',
@@ -103,8 +108,7 @@ export const urgentFixAction = {
       }
       // Бэкенд из чата не чинится вовсе: у него свои правила работы с БД, и в автономном
       // режиме это вне контура. Отказ до агента, а не внутри него.
-      const backendDir = expandHome(opts.cfg?.backend?.dir ?? '');
-      if (intent.backend === true || (backendDir && path.resolve(backendDir) === path.resolve(projectDir))) {
+      if (isBackend(opts.cfg, projectDir, intent)) {
         throw new CliError('Бэкенд из чата не чиню: у него свои правила работы с БД. Нужен человек.', 1, 'backend_refused');
       }
 
@@ -190,6 +194,8 @@ export const urgentFixAction = {
         checks: checksFact(opts.cfg?.checks ?? [], ws.deps.available) ?? runChecks(opts.cfg.checks, dir, { say }),
       };
     },
+
+    gates: ({ pre }) => ({ branch: pre.branch, fresh: !pre.mr, about: pre.mr ? `MR: ${pre.mr.web_url}, цель ${pre.target}.` : `Цель MR ${pre.target}.` }),
 
     async publish({ ctx, opts, pre, ws, facts, say }) {
       const { g, repo } = ctx;

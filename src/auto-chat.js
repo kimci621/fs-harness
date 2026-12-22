@@ -25,6 +25,9 @@ export async function sayInThread(ctx, chat, text) {
   for (const chunk of splitMessage(text)) await ctx.mm().post(chat.channel, chunk, { rootId: chat.root });
 }
 
+// Просьба живого человека не пропадает молча: он знает, что ждать нечего, и к кому идти.
+export const cantDo = (cfg) => `Не смог разобраться с этим сам${cfg.mentions?.fallbackContact ? `, напиши ${cfg.mentions.fallbackContact}` : ''}.`;
+
 const link = async (ctx, chat) => await permalink(ctx, chat.post, chat.channel) ?? chat.post;
 
 // Панель внешних ревьюеров плюс проверка каждой находки: на большом MR это до часа.
@@ -153,32 +156,37 @@ export async function draftJob(job, { ctx, ask }) {
   return { result: { sent: true } };
 }
 
-// Просьба сделать что-то новое: задача в Jira на владельца и ссылка в тред. Делать её начнёт общий отбор задач.
-export async function issueJob(job, { cfg, ctx, stateRoot }, { agent = runQaAgent, jira = cmdJira } = {}) {
+// Задача в Jira на владельца по треду из чата. kind - bug, когда и так ясно, что это поломка; related - ссылка на задачу, о которой писали.
+export async function issueFromChat(job, { cfg, ctx }, { kind = null, related = '' } = {}, { agent = runQaAgent, jira = cmdJira } = {}) {
+  const { order = [], posts = {} } = await ctx.mm().thread(job.chat.root);
+  const thread = order.map((id) => posts[id]).filter((p) => p?.message).sort((a, b) => a.create_at - b.create_at).slice(-30);
+  const { text: prompt } = renderTemplate('issue-from-chat', {
+    request: quoteFromChat(job.chat.text), thread: quoteFromChat(thread.map((p) => `- ${p.message}`).join('\n')),
+  });
+  const { response } = await agent({ prompt, cwd: expandHome(cfg.projectDir) });
+  const draft = jsonFrom(response);
+  if (!draft.summary || !draft.description) throw new CliError('Агент не написал название и описание задачи.', 1, 'agent_failed');
+  const { bug, task, component, set } = cfg.auto.issue;
+  const type = (kind ?? draft.type) === 'bug' ? bug : task;
+  const tmp = mkdtempSync(path.join(tmpdir(), 'fsh-issue-'));
+  try {
+    const file = path.join(tmp, 'description.md');
+    writeFileSync(file, `${draft.description}\n\nОткуда: ${await link(ctx, job.chat)}\n${related ? `Связано с: ${related}\n` : ''}`);
+    const res = await jira(ctx, ['create', cfg.jira.projectKey, type, draft.summary], {
+      file, assignee: 'me', set: type === bug ? [] : set, ...(component ? { component } : {}), yes: true, asObject: true,
+    });
+    return { key: res.key, url: res.url, summary: draft.summary };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// Просьба сделать что-то новое: задача в Jira и ссылка в тред. Делать её начнёт общий отбор задач.
+export async function issueJob(job, { cfg, ctx, stateRoot }, deps = {}) {
   const url = await link(ctx, job.chat);
   let { issue } = job;
   if (!issue) {
-    const { order = [], posts = {} } = await ctx.mm().thread(job.chat.root);
-    const thread = order.map((id) => posts[id]).filter((p) => p?.message).sort((a, b) => a.create_at - b.create_at).slice(-30);
-    const { text: prompt } = renderTemplate('issue-from-chat', {
-      request: quoteFromChat(job.chat.text), thread: quoteFromChat(thread.map((p) => `- ${p.message}`).join('\n')),
-    });
-    const { response } = await agent({ prompt, cwd: expandHome(cfg.projectDir) });
-    const draft = jsonFrom(response);
-    if (!draft.summary || !draft.description) throw new CliError('Агент не написал название и описание задачи.', 1, 'agent_failed');
-    const { bug, task, component, set } = cfg.auto.issue;
-    const type = draft.type === 'bug' ? bug : task;
-    const tmp = mkdtempSync(path.join(tmpdir(), 'fsh-issue-'));
-    try {
-      const file = path.join(tmp, 'description.md');
-      writeFileSync(file, `${draft.description}\n\nОткуда: ${url}\n`);
-      const res = await jira(ctx, ['create', cfg.jira.projectKey, type, draft.summary], {
-        file, assignee: 'me', set: type === bug ? [] : set, ...(component ? { component } : {}), yes: true, asObject: true,
-      });
-      issue = { key: res.key, url: res.url, summary: draft.summary };
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    issue = await issueFromChat(job, { cfg, ctx }, {}, deps);
     // Задача уже есть: повтор после сбоя чата не должен завести вторую.
     patchJob(stateRoot, job.key, { issue });
   }

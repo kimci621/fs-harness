@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { pickTasks, taskJob } from '../src/auto-task.js';
+import { fixJob, pickTasks, taskJob } from '../src/auto-task.js';
+import { createRunner } from '../src/auto-runner.js';
+import { cmdMentions } from '../src/commands/mentions.js';
+import { saveState } from '../src/mentions.js';
 import { autoJobs, findJob, finishJob, putJob } from '../src/auto-queue.js';
 import { answerAsk, askOwner, listAsks } from '../src/asks.js';
 import { cmdWatchDaemon } from '../src/commands/watch.js';
@@ -13,7 +16,7 @@ import { CliError } from '../src/errors.js';
 const NOON = new Date(2026, 11, 22, 12).getTime();
 const cfg = {
   activeProject: 'front', repo: 'team/front', projectDir: '/нет', targetBranch: 'dev', branchPattern: 'feature/{key}',
-  jira: { baseUrl: 'https://j', projectKey: 'FIT' }, taskFlow: { startStatus: 'В работе' }, auto: { tasks: 'status = "К выполнению"', tasksPerDay: 2 },
+  jira: { baseUrl: 'https://j', projectKey: 'FIT' }, taskFlow: { startStatus: 'В работе' }, auto: { tasks: 'status = "К выполнению"', tasksPerDay: 2, issue: { bug: 'Bug', task: 'Task', component: '', set: [] } },
 };
 const READY = { iid: 9, state: 'opened', web_url: 'https://gl/9', head_pipeline: { status: 'success' }, merge_status: 'can_be_merged' };
 
@@ -35,25 +38,30 @@ async function world(fn, over = {}) {
   const ctx = {
     cfg, repo: 'team/front',
     g: {
-      listOpenMRs: async () => w.open, getMR: async () => w.mr,
+      listOpenMRs: async () => w.open, getMR: async () => w.mr, me: async () => ({ username: 'amir' }),
       api: async () => w.branches.map((name) => ({ name })),
     },
     jira: () => ({
-      issue: async () => w.issue, myself: async () => ({ accountId: 'me' }),
+      issue: async (key) => (key === 'FIT-1' ? w.issue : { ...w.issue, key, fields: { ...w.issue.fields, status: { name: 'Бэклог', statusCategory: { key: 'new' } } } }), myself: async () => ({ accountId: 'me' }),
       transitions: async () => ({ transitions: [{ id: 5, name: 'В работу', to: { name: 'В работе' } }] }),
       transition: async (key, id) => { w.log.push(`jira:${id}`); },
     }),
-    mm: () => ({ post: async (channel, text) => { w.log.push(`чат:${text}`); } }),
+    mm: () => ({ thread: async () => ({ order: ['p'], posts: { p: { message: 'оплата не жмётся', create_at: 1 } } }), post: async (channel, text) => { w.log.push(`чат:${text}`); } }),
   };
   w.put = (more = {}) => putJob(root, { key: 'task:FIT-1', kind: 'task', lane: 'long', issue: 'FIT-1', title: 'FIT-1', ...more }, { now: w.now });
   w.job = () => findJob(root, 'task:FIT-1', { now: w.now });
-  w.step = () => taskJob(w.job(), {
+  w.step = (handler = taskJob) => handler(w.job(), {
     cfg, ctx, stateRoot: root, now: () => w.now, signal: new AbortController().signal,
     ask: (q) => askOwner(root, { ...q, key: `task#${q.key}` }, async () => ({ message_id: 1, chat: { id: 1 } }), { now: w.now }),
   }, {
     skill: async ({ prompt }) => { w.log.push('приём'); w.prompts.push(prompt); return JSON.stringify(w.intakes.shift()); },
-    run: async (action, c, args, opts) => { w.log.push(opts.resumeOf ? `дальше:${opts.resumeOf}:${opts.agent}` : `код:${args[0]}→${opts.target}`); w.opts = opts; return w.build(opts); },
-    jira: async (c, args) => { w.log.push(args.join(' ')); },
+    run: async (action, c, args, opts) => { w.action = action.name; w.log.push(opts.resumeOf ? `дальше:${opts.resumeOf}:${opts.agent}` : `код:${args[0]}→${opts.target}`); w.opts = opts; return w.build(opts); },
+    agent: async () => ({ response: '{"type":"task","summary":"Не жмётся оплата","description":"Чинить"}' }),
+    jira: async (c, args, o) => {
+      w.log.push(args.join(' '));
+      if (args[0] === 'create') w.description = readFileSync(o.file, 'utf8');
+      return { key: 'FIT-9', url: 'https://j/browse/FIT-9' };
+    },
     task: async (c, args) => { w.log.push(args.join(' ')); return w.submit(); },
     agentOf: () => 'opencode',
   });
@@ -189,6 +197,103 @@ test('сдача упала - показываем ошибку и остана�
   const res = await w.step();
   assert.match(res.text, /заполни поля: QA/);
   assert.equal(res.result.task, 'human');
+}));
+
+const CHAT = { channel: 'c', root: 'r', post: 'p', text: '@amir срочно почини оплату' };
+const putFix = (w, more = {}) => {
+  putJob(w.root, { key: 'fix:p', kind: 'fix', lane: 'urgent', title: 'Срочная правка', about: null, chat: CHAT, ...more }, { now: w.now });
+  w.job = () => findJob(w.root, 'fix:p', { now: w.now });
+};
+
+test('срочная поломка: сначала баг в Jira, потом обычный путь задачи; повтор второй баг не заводит', () => world(async (w) => {
+  putFix(w);
+  w.mr = { ...READY, head_pipeline: { status: 'running' } };
+  await assert.rejects(w.step(fixJob), { code: 'waiting' });
+  assert.deepEqual(w.log, ['create FIT Bug Не жмётся оплата', 'чат:Чиню здесь: https://j/browse/FIT-9', 'приём', 'jira:5', 'код:FIT-9→dev', 'field FIT-9 Контент нет']);
+  assert.match(w.prompts[0], /срочная поломка/);
+  w.mr = { ...READY };
+  const res = await w.step(fixJob);
+  assert.deepEqual(w.log.slice(6), ['field FIT-9 Контент нет', 'submit FIT-9', 'чат:Сделал, MR в ревью: https://gl/9']);
+  assert.equal(res.result.task, 'submitted');
+}));
+
+test('срочная поломка по известной задаче: моя новая - по ней, ушедшая дальше - новый баг со ссылкой', async () => {
+  await world(async (w) => {
+    putFix(w, { about: 'FIT-1' });
+    await w.step(fixJob);
+    assert.equal(w.log[0], 'чат:Чиню здесь: https://j/browse/FIT-1');
+    assert.ok(w.log.includes('submit FIT-1'));
+  });
+  await world(async (w) => {
+    w.issue.fields.status = { name: 'На проде', statusCategory: { key: 'done' } };
+    putFix(w, { about: 'FIT-1' });
+    await w.step(fixJob);
+    assert.equal(w.log[0], 'create FIT Bug Не жмётся оплата');
+    assert.ok(w.log.includes('submit FIT-9'));
+    assert.match(w.description, /Связано с: https:\/\/j\/browse\/FIT-1/);
+  });
+});
+
+test('срочная поломка в моём открытом MR: чиним его ветку с проверками, лимит переживаем', () => world(async (w) => {
+  w.open = [{ iid: 7, author: { username: 'amir' } }];
+  putFix(w, { about: 'FIT-1' });
+  w.build = () => { throw Object.assign(new CliError('лимит', 1, 'agent_rate_limited'), { run: 'r7' }); };
+  await assert.rejects(w.step(fixJob), { code: 'agent_rate_limited' });
+  assert.equal(w.action, 'urgent-fix');
+  assert.equal(w.opts.gates, true);
+  assert.deepEqual([w.opts.post.id, w.opts.post.channel_id, w.opts.intent.taskKey], ['p', 'c', 'FIT-1']);
+  w.build = () => ({ mr: { iid: 7, web_url: 'https://gl/7' } });
+  const res = await w.step(fixJob);
+  assert.equal(w.opts.resumeOf, 'r7');
+  assert.match(res.text, /https:\/\/gl\/7/);
+  assert.ok(!w.log.some((l) => /^create|^приём/.test(l)));
+
+  w.build = () => { throw new CliError('не то', 1, 'judge_rejected'); };
+  assert.equal((await w.step(fixJob)).result.fix, 'human');
+  assert.equal(w.log.at(-1), 'чат:Не смог разобраться с этим сам.');
+}));
+
+test('срочная поломка бэкенда: код не трогаем, говорим автору и владельцу', () => world(async (w) => {
+  putFix(w, { backend: true });
+  const res = await w.step(fixJob);
+  assert.deepEqual(w.log, ['чат:Не смог разобраться с этим сам.']);
+  assert.match(res.text, /бэкенд/);
+}));
+
+test('слушатель в автономном режиме кладёт срочную правку в очередь и держит суточный лимит', () => world(async (w) => {
+  saveState(w.root, { since: 100, handled: {} });
+  const said = [];
+  const posts = ['p1', 'p2'].map((id, i) => ({ id, channel_id: 'c1', user_id: 'u1', root_id: '', message: '@amir сломалось', create_at: 200 + i }));
+  const mm = {
+    me: async () => ({ id: 'me', username: 'amir' }), usersByUsernames: async () => [{ id: 'u1', username: 'ann' }],
+    post: async (c, text) => { said.push(text); }, react: async () => {}, viewChannel: async () => {}, teams: async () => [{ id: 't', name: 'team' }], channel: async () => ({ team_id: 't' }),
+  };
+  const ctx = { cfg: { ...cfg, projectDir: w.root, mattermost: { baseUrl: 'https://mm' }, mentions: { enabled: true, allowed: ['ann'], maxFixesPerDay: 1 } }, mm: () => mm, jira: () => ({}) };
+  await cmdMentions(ctx, [], {}, {
+    auto: true, stateRoot: w.root, log: () => {}, now: () => NOON, notify: async () => {},
+    collect: async () => ({ posts, counted: [] }), classify: async () => ({ kind: 'urgent-fix', taskKey: 'FIT-1', slot: 1, backend: false }),
+    runFix: async () => assert.fail('слушатель не должен чинить сам'),
+  });
+  assert.deepEqual(autoJobs(w.root, { now: NOON }).map((j) => [j.key, j.kind, j.lane, j.about, j.chat.post]), [['fix:p1', 'fix', 'urgent', 'FIT-1', 'p1']]);
+  assert.match(said[0], /Взял/);
+  assert.match(said[1], /максимум срочных правок/);
+}));
+
+test('дело из чата не выходит третий раз подряд: автор просьбы узнаёт об этом один раз', () => world(async (w) => {
+  putFix(w);
+  let clock = NOON;
+  const said = [];
+  const runner = createRunner({
+    stateRoot: w.root, env: {}, loadCfg: () => ({ ...cfg, mentions: { fallbackContact: '@bob' } }), signal: new AbortController().signal, log: () => {}, now: () => clock,
+    makeCtx: () => ({ mm: () => ({ post: async (c, text) => { said.push(text); } }) }), say: async () => {},
+    handlers: { fix: async () => { throw new Error('упало'); } },
+  });
+  for (let i = 0; i < 5; i++) {
+    runner.kick('urgent');
+    await runner.idle();
+    clock += 25 * 3600_000;
+  }
+  assert.deepEqual(said, ['Не смог разобраться с этим сам, напиши @bob.']);
 }));
 
 test('отбор: по фильтру, не больше лимита в сутки, сделанное второй раз не берём', () => world(async (w) => {

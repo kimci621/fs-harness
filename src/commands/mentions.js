@@ -7,6 +7,7 @@ import { runQaAgent, runQaDeploy, splitMessage } from './qa-bot.js';
 import { permalink } from './mm.js';
 import { hhmm } from '../auto-runner.js';
 import { putJob } from '../auto-queue.js';
+import { chatRef } from '../auto-chat.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -114,12 +115,21 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   const fixesToday = () => Object.values(state.handled)
     .filter((h) => h?.action === 'urgent-fix' && dayKey(h.at ?? 0) === dayKey(now())).length;
 
+  // Долгие просьбы: дело на диск, разбирает его watch, слушатель идёт дальше.
+  const putWork = auto ? (job) => putJob(stateRoot, { project: cfg.activeProject, asked: true, ...job }, { now: now() }) : null;
+
   // Суточный лимит живёт здесь, а не в самом действии: состоянием чата владеет слушатель.
   // Запись в handled идёт до запуска агента — обрыв на середине фикса не должен давать
   // лишнюю попытку сверх лимита.
   const enqueueFix = async ({ post, intent }) => {
     if (fixesToday() >= maxFixes) {
       throw new CliError(`Лимит срочных фиксов на сегодня исчерпан (${maxFixes}).`, 1, 'limit_reached');
+    }
+    // Без владельца рядом срочное идёт обычным путём задачи: Jira, проверки, сдача. Слушатель не ждёт.
+    if (putWork) {
+      mark(post, 'urgent-fix');
+      putWork({ key: `fix:${post.id}`, kind: 'fix', lane: 'urgent', about: intent.taskKey, backend: intent.backend === true, title: 'Срочная правка по сообщению в чате', chat: chatRef(post) });
+      return;
     }
     if (typeof runFix !== 'function') throw new CliError('Срочный фикс не подключён: нет deps.runFix.', 1, 'config_invalid');
     mark(post, 'urgent-fix');
@@ -129,9 +139,6 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     state.handled[post.id].fix = { mr: res?.mr ?? null, crossReviewSkipped: res?.cross_review?.skipped ?? null };
     save();
   };
-
-  // Долгие просьбы: дело на диск, разбирает его watch, слушатель идёт дальше.
-  const putWork = auto ? (job) => putJob(stateRoot, { project: cfg.activeProject, asked: true, ...job }, { now: now() }) : null;
 
   const contact = mentionsCfg.fallbackContact || '';
   const reply = async (post, text) => {

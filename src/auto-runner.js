@@ -1,5 +1,6 @@
 import { failJob, finishJob, nextJob } from './auto-queue.js';
 import { askOwner } from './asks.js';
+import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
 import { isPaused } from './pause.js';
 
@@ -51,6 +52,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       } else if (tell) {
         text = `${err.report ?? `❌ ${escapeHtml(job.title || job.key)}: ${escapeHtml(err.message)}`}\n\n🙋 Сбой ${attempts}-й раз подряд. Следующая попытка ${hhmm(next_at)}, продолжу сам, пока не получится.`;
       }
+      if (tell && job.chat) await sayInThread(makeCtx(cfg), job.chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
       if (text) await say(cfg, text, tell ? retryButtons(cfg, job) : undefined).catch((e) => log(`${cfg.repo}: сообщение о сбое не ушло - ${e.message}`));
     }
   }
