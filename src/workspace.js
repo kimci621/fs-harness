@@ -176,10 +176,19 @@ function workspace(w) {
 
 // Правила и настройки владельца лежат мимо git, поэтому в worktree сами не попадают.
 const RULES = ['CLAUDE.local.md', 'AGENTS.md', '.claude', '.agents', '.fsk', '.husky/_', '.npmrc', '.env', ':!.claude/tmp', ':!**/__pycache__'];
+const ownerFiles = (git) => git(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...RULES]).split('\0').filter((f) => f && !f.endsWith('/'));
+
+// Файлы владельца, которые попали в свои коммиты рана (git add -f). Смотрим каждый коммит, а не итог:
+// удалённое следующим коммитом тоже уехало бы в origin. Коммиты из origin и их мерж не в счёт.
+export function leakedFiles({ git, dir }) {
+  const own = new Set(ownerFiles(git));
+  const added = git(['log', '-c', '-z', '--format=', '--name-only', '--no-renames', '--diff-filter=A', 'HEAD', '--not', '--remotes=origin'], dir);
+  return [...new Set(added.split(/[\0\n]/))].filter((f) => own.has(f));
+}
+
 function copyRules(git, project, dir) {
-  const ignored = git(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...RULES], project);
   const copied = [];
-  for (const f of ignored.split('\0').filter((f) => f && !f.endsWith('/'))) {
+  for (const f of ownerFiles(git)) {
     const dest = path.join(dir, f);
     if (existsSync(dest)) continue;
     copied.push(f);

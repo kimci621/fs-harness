@@ -132,7 +132,7 @@ test('ветка из origin: засчитывается и старая отм�
 });
 
 const verdict = { decision: 'approve', confidence: 0.9, summary: 'ок', findings: [], checks: [], next: { action: 'push', hint: '' } };
-function autoRun(seen, over = {}) {
+function autoRun(seen, over = {}, bin = 'echo') {
   const action = {
     title: 'тест', target: 'none', writes: true, isolation: 'ephemeral-worktree', prompt: 'gates-test',
     agent: { default: 'echo' }, judge: { gate: 'pre-push', role: 'acceptance' },
@@ -146,7 +146,7 @@ function autoRun(seen, over = {}) {
   };
   return runAction({ name: 'gates-test', kind: 'action', usage: 'x', action }, {}, {}, {
     agent: 'echo', yes: true, asObject: true, projectDir: project, runsDir: path.join(root, 'runs'), home, gates: true,
-    cfg: { agents: { echo: { bin: 'echo' } }, workspace: { root: path.join(root, 'wt'), deps: { strategy: 'none' } }, judge: { profiles: { fake: { provider: 'fake' } }, roles: { acceptance: ['fake'] } } },
+    cfg: { agents: { echo: { bin } }, workspace: { root: path.join(root, 'wt'), deps: { strategy: 'none' } }, judge: { profiles: { fake: { provider: 'fake' } }, roles: { acceptance: ['fake'] } } },
     makeProvider: async () => ({ name: 'fake', complete: async () => { seen.push('judge'); return { text: JSON.stringify(verdict), cost: 0 }; } }),
     ...over,
   });
@@ -182,4 +182,18 @@ test('без автономного режима проверки не зову�
   const seen = [];
   await autoRun(seen, { gates: undefined }).result;
   assert.deepEqual(seen, ['judge', 'push']);
+});
+
+const script = (name, body) => { put(root, name, `#!/bin/sh\nexport GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t\n${body}\necho готово\n`, 0o755); return path.join(root, name); };
+
+test('файл владельца, который агент добавил в коммит силой, не видят ни судья, ни origin', async () => {
+  for (const [name, body] of [
+    ['leak', 'git add -f CLAUDE.local.md && git commit -qm правка'],
+    ['leak-and-hide', 'git add -f CLAUDE.local.md && git commit -qm раз && git rm -q --cached CLAUDE.local.md && git commit -qm два'],
+    ['leak-unignored', 'echo > .gitignore; git add .gitignore CLAUDE.local.md && git commit -qm правка'],
+  ]) {
+    const seen = [];
+    await assert.rejects(autoRun(seen, {}, script(name, body)).result, (e) => e.code === 'rules_committed' && /CLAUDE\.local\.md/.test(e.message), name);
+    assert.deepEqual(seen, [], name);
+  }
 });

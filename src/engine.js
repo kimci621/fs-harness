@@ -14,7 +14,7 @@ import { buildAcceptancePayload } from './judge/payload.js';
 import { resolveMR } from './resolve.js';
 import { ISSUE_KEY } from './jira.js';
 import { expandHome } from './config.js';
-import { acquireWorkspace, reopenRunWorkspace, MODES as ISOLATION_MODES } from './workspace.js';
+import { acquireWorkspace, leakedFiles, reopenRunWorkspace, MODES as ISOLATION_MODES } from './workspace.js';
 import { resolveAgent } from './agents.js';
 import { pickTier, tierAgents } from './tier.js';
 import { confirm } from './ui.js';
@@ -494,7 +494,9 @@ export function runAction(spec, ctx, input, opts = {}) {
 
   // Факты о результате агента: снимаются заново после каждого его захода.
   async function collect(x) {
+    assertNoLeak(); // до verify: кросс-ревью внутри него показывает дифф внешним моделям
     x.facts = await a.verify(x);
+    assertNoLeak(); // а ещё оно само дописывает коммиты
     if (x.before) ws.assertClean(x.before); // читающее действие не имеет права менять чекаут
     saveArtifact(runDir, 'agent.txt', x.agentText);
     saveArtifact(runDir, 'diff.patch', x.facts.diff ?? '');
@@ -510,6 +512,14 @@ export function runAction(spec, ctx, input, opts = {}) {
       extra: x.extra,
     });
     x.phase('verify', 'done');
+  }
+
+  // В автономном режиме рядом с кодом лежат копии правил и ключей владельца: в коммит им нельзя.
+  function assertNoLeak() {
+    const files = opts.gates && ws.created ? leakedFiles(ws) : [];
+    if (files.length) {
+      throw new CliError(`В коммиты попали файлы владельца, которых нет в git: ${files.join(', ')}. Ничего не запушено. Worktree сохранён: ${ws.dir}`, 1, 'rules_committed');
+    }
   }
 
   // Приёмка, а в автономном режиме ещё и проверки владельца перед push. Их сессия чинит код,
