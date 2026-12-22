@@ -93,6 +93,14 @@ export function createGlab(run = defaultRun, { sleepMs = 1000, host } = {}) {
     // Правка полей MR одним PUT. Тело только через stdin: description многострочный.
     updateMR: (repo, iid, fields) => api(repo, `/merge_requests/${iid}`, { method: 'PUT', input: JSON.stringify(fields) }),
 
+    // Мерж MR. sha - голова, которую проверили: ветка уехала дальше - GitLab откажет.
+    // Без повтора: второй запрос после обрыва связи пришёл бы в уже влитый MR.
+    async mergeMR(repo, iid, sha) {
+      const mr = await api(repo, `/merge_requests/${iid}/merge`, { method: 'PUT', retries: 1, input: JSON.stringify({ sha }) });
+      if (mr?.state !== 'merged') throw new CliError(`GitLab не влил !${iid}: статус ${mr?.state ?? 'неизвестен'}.`, 1, 'api_failed');
+      return mr;
+    },
+
     // Участники и ветки — варианты для assignee, reviewers и target branch.
     members: (repo) => api(repo, '/members/all?per_page=100'),
 

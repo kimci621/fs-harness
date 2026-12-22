@@ -19,6 +19,7 @@ import { createRunner } from '../auto-runner.js';
 import { resolveMrJob } from '../auto-jobs.js';
 import { draftJob, issueJob, reviewJob } from '../auto-chat.js';
 import { ciJob, mrWork, remindJob } from '../auto-mr.js';
+import { epicJob, epicWork, readEpics } from '../epics.js';
 
 const BOT_STATE_ROOT = path.join(homedir(), '.local', 'state', 'fs-harness');
 
@@ -217,7 +218,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   const runner = forceResolve ? createRunner({
     stateRoot, loadCfg, env, makeCtx, say, now, signal: ac.signal,
     log: (m) => log(`${stamp()} ${m}`),
-    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, ...deps.handlers },
+    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, epic: epicJob, ...deps.handlers },
     retryButtons: (cfg, job) => (job.kind === 'mr' && (cfg.telegram?.allowed_user_ids ?? []).length
       ? fixButtons(job.iid, issueFixButton(stateRoot, { project: cfg.activeProject ?? '', repo: cfg.repo, iid: job.iid }), '🔁 Повторить')
       : undefined),
@@ -238,6 +239,9 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
       for (const work of mrWork(row, { remindDays: Number(cfg.auto?.remindDays) || 0, now: now() })) {
         putJob(stateRoot, mrJob(cfg, row, { ...work, key: `${work.kind}:${cfg.repo}!${row.iid}` }), { now: now(), fresh: false });
       }
+    }
+    for (const epic of readEpics(stateRoot).filter((e) => e.project === cfg.activeProject)) {
+      putJob(stateRoot, { ...epicWork(epic, rows, { now: now() }), key: `epic:${cfg.repo}:${epic.branch}`, project: cfg.activeProject, repo: cfg.repo }, { now: now(), fresh: false });
     }
   };
   let lastGc = 0;

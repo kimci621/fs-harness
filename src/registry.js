@@ -25,6 +25,7 @@ import { cmdInit, cmdInitEverywhere } from './commands/init.js';
 import { cmdWatch, cmdWatchDaemon, cmdWatchInstall } from './commands/watch.js';
 import { cmdWait, renderWait } from './waits.js';
 import { cmdQuestion } from './commands/question.js';
+import { cmdEpic } from './epics.js';
 import { cmdQueue } from './commands/queue.js';
 import { cmdWorktrees } from './commands/worktrees.js';
 import { cmdWorker } from './commands/worker.js';
@@ -441,6 +442,14 @@ export const COMMANDS = [
     example: 'fsh question "Показывать баннер гостям?" --option "Да" --option "Нет" --default 2 --hours 4',
     // Без MCP: вызов висит до ответа человека, часами.
     run: (ctx, args, opts) => cmdQuestion(ctx, args, opts),
+  },
+  {
+    name: 'epic',
+    usage: 'epic list | epic add <ветка> <KEY[=KEY бэка]> … | epic remove <ветка>',
+    description: 'Ветки эпиков для fsh up --auto: одобренные MR он вливает в такую ветку сам, по порядку задач и после парного бэка, а MR, которые целиком вошли в сборку, закрывает. Главные ветки (dev, master, main, stage, prod) завести нельзя',
+    example: 'fsh epic add feature/FD-9535 FD-9554 FD-9555=FD-9600 -P fitstars-frontend',
+    // Без MCP: список решает, куда режим вливает без человека, его ведёт человек.
+    run: (ctx, args, opts) => cmdEpic(ctx, args, opts),
   },
   {
     name: 'queue',
