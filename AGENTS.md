@@ -36,7 +36,7 @@ src/mattermost.js       Mattermost REST: вход по паролю, me, отп�
 src/dict.js             REST словаря бэкенда (rest-token): CRUD + refresh кэша, fetch инжектируется (тесты)
 src/config.js           конфиг v1/v2 (~/.config/gl-helper/config.json), миграция v1 в памяти, выбор активного проекта, resolveProject (бэкенд)
 src/config-cmd.js       команда config: init/show/migrate (запись миграции на диск с .v1.bak)
-src/workspace.js        makeGit и режимы изоляции (checkout, одноразовый worktree, worktree задачи) + стратегии node_modules
+src/workspace.js        makeGit и режимы изоляции (checkout, одноразовый worktree, worktree задачи) + стратегии node_modules и vendor, копия правил владельца (rules)
 src/secrets.js          ключи: env → keychain (security) → файл (~/.growthbook_apikey, REST_TOKEN из .env бэкенда) → ошибка с командой заведения
 src/notify.js           уведомления в Telegram: runMessage + postTelegram (Bot API), fetch инжектируется
 src/watch.js            watcher: снимок моих MR (треды ко мне, файлы конфликта, отставание), diffSnapshots → три события; состояние в ~/.local/state/fs-harness/watch; проверка секретов демона
@@ -44,8 +44,25 @@ src/queue.js            очередь заданий для fsh worker (watcher
 src/commands/up.js      fsh up: bot, watch --daemon, qa-bot дочерними процессами + часовой таймер синхронизации главных веток; --auto добавляет mentions --daemon и --auto-resolve, ставит детям FS_HARNESS_AUTO=1 и перезапускает упавшего ребёнка вместо остановки всех; --dry-run печатает состав режима и ничего не запускает
 src/mentions.js         слушатель упоминаний: сбор постов (mention_count + личка + свои треды), состояние в ~/.local/state/fs-harness/mentions.json (атомарная запись), классификатор поста в жёсткую схему (sanitizeIntent), ветки ответа (question/deploy/urgent-fix/fyi)
 src/commands/mentions.js fsh mentions: выключатель mentions.enabled (обходится только FS_HARNESS_AUTO от up --auto), цикл, белый список логинов в id, водораздел since, суточный лимит фиксов, пауза на мёртвом токене MM, алерты и дневной дайджест в Telegram
-src/digest.js           сборка текста дневного дайджеста из mentions.json: чистая функция, ни файлов, ни сети
+src/digest.js           сборка текста дневного дайджеста из mentions.json и итога очереди (auto-digest.js): чистая функция, ни файлов, ни сети
 src/cross-review.js     мягкий шаг my-review перед пушем целиком (crossReviewStep): порог по своим коммитам рана (ownDiffStat) или по готовому диффу решения (diffStat, так считает conflict), claude -p /my-review, коммит правок скилла по отпечатку грязного worktree, причина пропуска вместо падения. Зовут его urgent-fix всегда, threads и conflict - только при opts.crossReview (автономный режим)
+src/auto-queue.js       дела автономного режима на диске (auto-queue/): полосы LANES, паузы между попытками, отметка сделанного по отпечатку print
+src/auto-runner.js      разбор очереди внутри watch --daemon --auto-resolve: полоса - одно дело за раз, лимит и ожидание не считаются попыткой, api.ask - вопрос владельцу
+src/auto-jobs.js        дело mr: resolve-all одного MR, сбой одной ошибкой для очереди
+src/auto-mr.js          дела ci (ci-fix на новый красный пайплайн) и remind (реплика молчащему ревьюеру)
+src/auto-chat.js        дела review, issue, draft: чужой MR скиллом my-mr-review, задача в Jira из треда, ответ без источников
+src/auto-task.js        отбор новых задач (auto.tasks) и дело task: приём → код → CI → сдача; дело fix - срочная правка из чата
+src/auto-deploy.js      дело deploy: свободный стенд по последним deploy-джобам, выкладка, снимки в тред
+src/auto-jira.js        опрос моих задач: возврат, новый комментарий, код после сдачи
+src/auto-digest.js      работа очереди для дайджеста
+src/epics.js            fsh epic (epics.json) и дело epic: мерж одобренных MR в ветку эпика, закрытие вошедших в сборку
+src/asks.js             вопросы владельцу (asks/): файл на вопрос, кнопки в Telegram, срок и вариант по умолчанию
+src/commands/question.js fsh question: спросить владельца и дождаться ответа
+src/gates.js            проверки владельца перед push: хуки PreToolUse и pre-push репозитория; отказ чинит сессия Claude, отметок о ревью fsh не ставит
+src/limits.js           лимит провайдера: узнать по тексту, разобрать срок сброса, помнить между процессами
+src/skill-run.js        скилл владельца через claude -p, JSON из последней реплики
+src/alive.js            отметки процессов fsh up (alive/) и fsh up status
+src/workdays.js         рабочие дни и часы для напоминаний и сдачи
 src/pause.js            стоп-файл ~/.local/state/fs-harness/PAUSE: isPaused/pause/resume (fsh auto pause|resume); ошибка кроме ENOENT пробрасывается
 src/actions/urgent-fix.js срочная правка по посту из Mattermost: ветка своего MR или fix/<KEY>-<слаг>, кросс-ревью, checks, судья acceptance, push, MR и ответ в тред; makeRunFix - мост от слушателя
 src/prompts/voice.md    манера речи владельца: подставляется переменной voice в любой промпт, который её объявил (prompts.js: voiceText)
@@ -132,6 +149,8 @@ resolve target → precheck → (skip?) → context → isolate → plan? → pr
 | `isolation` | `'checkout'` \| `'ephemeral-worktree'` \| `'task-worktree'` |
 | `prompt` | имя шаблона в `src/prompts/` |
 | `plan` | `{agent, prompt}` — необязательный планировщик до исполнителя; его текст уходит в `plan` |
+| `mechanical` | необязательно, `{run(x), left(x)}`: `run` делает работу без агента и отдаёт текст или `null`, `left` - промпт агенту, если после неё осталось что чинить (`conflict`: чистый мерж target) |
+| `gates(x)` | необязательно, только при `opts.gates` (автономный режим): `{branch, fresh, commands, files, about}` - что проверить хуками владельца перед push (см. `gates.js`) |
 | `judge` | `{gate: 'pre-push'\|'advisory'\|'none', role, maxRevise?}` |
 | `agent` | `{default}` — имя профиля из `agents` в конфиге, перебивается `--agent` |
 | `precheck(x)` | до изоляции: посчитать факты, решить `skip`, отдать описание workspace |
