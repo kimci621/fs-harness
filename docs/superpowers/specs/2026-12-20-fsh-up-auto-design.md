@@ -183,7 +183,7 @@ MR, сам отвечает на упоминания в Mattermost, сам ка
 - Гейт: судья `acceptance`, затем шаг `my-review` (см. D).
 - Публикация: push ветки, обычный MR (не черновик), ответ в исходный тред MM со ссылками на MR и
   задачу, и строкой, что проверено локально.
-- Лимиты: не больше `mentions.maxFixesPerDay` (дефолт 3) в сутки и один фикс в работе
+- Лимиты: не больше `mentions.maxFixesPerDay` (дефолт 10) в сутки и один фикс в работе
   одновременно. Упёрлись в лимит - в тред уходит честное «беру в очередь, но руками быстрее»
   и в Telegram владельцу алерт.
 
@@ -257,7 +257,7 @@ mentions:
     - nata_lio
     - valeriya.lisitskaya
     - viktor.grishchenko
-  maxFixesPerDay: 3
+  maxFixesPerDay: 10
   onVacationUntil: '2026-12-27'
   fallbackContact: '@emil.latypov'
   restartBackoffSeconds: [30, 60, 120, 300]

@@ -299,7 +299,7 @@ test('дефолты конфига совпадают со спекой', () =>
         'oksana', 'kirill.dmitriev', 'amkopyt', 'evgeniyzherelevich', 'emil.latypov',
         'anatoliy_konev', 'nata_lio', 'valeriya.lisitskaya', 'viktor.grishchenko',
       ],
-      maxFixesPerDay: 3,
+      maxFixesPerDay: 10,
       onVacationUntil: '2026-12-27',
       fallbackContact: '@emil.latypov',
       restartBackoffSeconds: [30, 60, 120, 300],
