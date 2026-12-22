@@ -140,3 +140,15 @@ test('эпик: перед закрытием смотрим текущий ко
   await epicJob({ project: 'front', branch: 'feature/FD-1' }, { cfg, ctx: { g, repo: 'team/front' }, stateRoot: root });
   assert.deepEqual(g.log, []);
 }));
+
+test('эпик: MR сборки закрыли или перенацелили посреди прохода - дочерние не закрываем', async () => tmp(async (root) => {
+  await add(root, ['feature/FD-1', 'FD-2']);
+  const own = mr(1, 'FD-1', { target_branch: 'dev' });
+  const child = mr(20, 'FD-20', { target_branch: 'dev' });
+  for (const now of [{ state: 'closed' }, { target_branch: 'other' }]) {
+    const g = gitlab({ open: [own, child], inside: { 'feature/FD-1': ['s20'] } });
+    g.getMR = async (_, iid) => (iid === 1 ? { ...own, ...now } : child);
+    await epicJob({ project: 'front', branch: 'feature/FD-1' }, { cfg, ctx: { g, repo: 'team/front' }, stateRoot: root });
+    assert.deepEqual(g.log, [], JSON.stringify(now));
+  }
+}));

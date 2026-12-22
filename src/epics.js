@@ -132,8 +132,9 @@ export async function epicJob(job, { cfg, ctx, stateRoot }) {
   for (const m of own ? open : []) {
     if (m.iid === own.iid || m.target_branch !== own.target_branch) continue;
     await each(m, async () => {
-      // Список снят до мержей: за это время в MR мог уйти новый коммит.
-      const { sha, state } = await g.getMR(repo, m.iid);
+      // Список снят до мержей: за это время в MR мог уйти новый коммит, а MR сборки - закрыться.
+      const [{ sha, state }, epicMR] = await Promise.all([g.getMR(repo, m.iid), g.getMR(repo, own.iid)]);
+      if (epicMR.state !== 'opened' || epicMR.target_branch !== m.target_branch) return;
       if (state !== 'opened' || !(await contains(g, repo, epic.branch, sha)) || await contains(g, repo, m.target_branch, sha)) return;
       await g.updateMR(repo, m.iid, { state_event: 'close' });
       lines.push(`📦 Закрыл !${m.iid} ${m.title}: целиком вошёл в сборку !${own.iid}\n${m.web_url}`);
