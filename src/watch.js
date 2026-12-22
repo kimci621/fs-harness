@@ -54,7 +54,7 @@ export async function snapshot(ctx, { probe = null, prev = null, staleDays = 0, 
       iid: mr.iid, title: mr.title, url: mr.web_url, branch: mr.source_branch, target: mr.target_branch,
       threads, files: git.files ?? null, behind: git.behind ?? null,
       moved_at: moved, stale: Boolean(staleDays && moved && now - moved > staleDays * 86_400_000),
-      ...(staleDays ? { approved: mr.approved, pipeline: mr.pipeline, pipeline_stale: mr.pipeline_stale } : {}),
+      ...(staleDays ? { own_sha: git.own_sha ?? null, approved: mr.approved, pipeline: mr.pipeline, pipeline_stale: mr.pipeline_stale } : {}),
     };
   });
   // Не посчитался MR — держим прошлое состояние, иначе следующий опрос выдал бы его старое за новое.

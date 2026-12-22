@@ -23,8 +23,8 @@ export function gitProbe(projectDir) {
     git(['fetch', 'origin', `${src}:refs/remotes/origin/${src}`, `${tgt}:refs/remotes/origin/${tgt}`]);
     const files = conflictingFiles(projectDir, `origin/${tgt}`, `origin/${src}`);
     // Последний свой коммит ветки: мержи target движением MR не считаются.
-    const moved_at = git(['log', '-1', '--no-merges', '--format=%cI', `origin/${tgt}..origin/${src}`], undefined, { allowFail: true }) || null;
-    return { conflicts: files.length, files, behind: behindCount(git, src, tgt), moved_at };
+    const [moved_at = null, own_sha = null] = (git(['log', '-1', '--no-merges', '--format=%cI %H', `origin/${tgt}..origin/${src}`], undefined, { allowFail: true }) || undefined)?.split(' ') ?? [];
+    return { conflicts: files.length, files, behind: behindCount(git, src, tgt), moved_at, own_sha };
   };
 }
 

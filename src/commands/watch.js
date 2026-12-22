@@ -20,6 +20,7 @@ import { resolveMrJob } from '../auto-jobs.js';
 import { draftJob, issueJob, reviewJob } from '../auto-chat.js';
 import { ciJob, mrWork, remindJob } from '../auto-mr.js';
 import { epicJob, epicWork, readEpics } from '../epics.js';
+import { pollJira } from '../auto-jira.js';
 
 const BOT_STATE_ROOT = path.join(homedir(), '.local', 'state', 'fs-harness');
 
@@ -244,6 +245,23 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
       putJob(stateRoot, { ...epicWork(epic, rows, { now: now() }), key: `epic:${cfg.repo}:${epic.branch}`, project: cfg.activeProject, repo: cfg.repo }, { now: now(), fresh: false });
     }
   };
+  // Jira у проектов часто общая: опрашиваем раз на адрес, со снимками MR всех проектов.
+  const mrRows = new Map();
+  const lastJira = new Map();
+  const watchJira = async () => {
+    for (const name of Object.keys(loadCfg(env, {}).projects ?? {})) {
+      const cfg = loadCfg(env, { project: name });
+      const base = cfg.jira?.baseUrl;
+      if (stopped || !base || cfg.watch?.enabled === false || now() - (lastJira.get(base) ?? -Infinity) < 300_000) continue;
+      lastJira.set(base, now());
+      try {
+        const { told } = await (deps.pollJiraImpl || pollJira)({ ctx: makeCtx(cfg), cfg, rows: [...mrRows.values()].flat(), stateRoot, say, now: now() });
+        if (told) log(`${stamp()} jira: новостей по задачам ${told}`);
+      } catch (err) {
+        log(`${stamp()} jira: опрос упал - ${err.message}`);
+      }
+    }
+  };
   let lastGc = 0;
   let lastWaits = -Infinity;
   let cycle = 0;
@@ -302,7 +320,10 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
         try {
           const r = await poll(makeCtx(cfg), { asObject: true, autoResolve: forceResolve });
           log(`${stamp()} ${cfg.repo}: MR с событиями ${r.events.length}, отправлено ${r.notified}`);
-          if (runner) queueMrs(cfg, r);
+          if (runner) {
+            mrRows.set(name, r.rows ?? []);
+            queueMrs(cfg, r);
+          }
           else if (cfg.watch?.autoResolve) for (const e of r.events) autoResolve(cfg, e);
         } catch (err) {
           // Опрос одного проекта упал — это не повод ронять демон: сеть моргает, токены протухают.
@@ -366,6 +387,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           }
         }
       }
+      if (runner) await watchJira();
       // Срочное, ответ владельца и повтор по сроку не ждут следующего опроса GitLab.
       if (runner) {
         LANES.forEach((lane) => runner.kick(lane));
