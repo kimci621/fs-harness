@@ -8,7 +8,7 @@ import { projectByRepo } from '../src/config.js';
 import { autoJobs, findJob, putJob } from '../src/auto-queue.js';
 import { createRunner } from '../src/auto-runner.js';
 import { answerAsk, listAsks } from '../src/asks.js';
-import { countFindings, issueJob, reviewJob } from '../src/auto-chat.js';
+import { countFindings, draftJob, issueJob, reviewJob, splitSources } from '../src/auto-chat.js';
 import { jsonFrom, runSkill } from '../src/skill-run.js';
 import { pause, resume } from '../src/pause.js';
 
@@ -109,7 +109,7 @@ function bench(root, handler, { mr = {}, mmPost } = {}) {
     stateRoot: root, env: {}, log: () => {}, signal: new AbortController().signal, now: () => clock,
     loadCfg: () => ({ repo: 'team/front', projectDir, jira: { projectKey: 'FIT' }, auto: { issue: { bug: 'Bug', task: 'Task', component: 'Frontend', set: ['Нужен контент=Нет'] } } }),
     makeCtx: () => ctx, say: async (_, text, buttons) => { said.push(text); return { message_id: said.length, chat: { id: 1 } }; },
-    handlers: { review: handler, issue: handler },
+    handlers: { review: handler, issue: handler, draft: handler },
   });
   const go = async (ms = 0) => { clock += ms; runner.kick('long'); runner.kick('chat'); await runner.idle(); };
   return { said, posted, projectDir, go, clock: () => clock };
@@ -208,6 +208,47 @@ test('задача из чата: заводится один раз, ссылк
   assert.deepEqual(made[0].slice(0, 3), [['create', 'FIT', 'Task', 'Кнопка'], ['Нужен контент=Нет'], 'Frontend']);
   assert.match(made[0][3], /Сделать \{кнопку\}\n\nОткуда: https:\/\/mm\.example\/team\/pl\/p1/);
   assert.match(b.posted[0][0], /Кнопка\nhttps:\/\/jira\/FIT-1/);
+}));
+
+test('ответ в чат: с источниками уходит сразу, без них ждёт владельца', async () => {
+  const sure = '[SOURCES]\nуверенность: высокая\n- кнопка скрыта - a.vue:4\n[/SOURCES]';
+  assert.deepEqual(splitSources(`Ответ\n\n${sure}`), { text: 'Ответ', sources: ['- кнопка скрыта - a.vue:4'], sure: true });
+  assert.equal(splitSources('Ответ\n[SOURCES]\nуверенность: высокая\n[/SOURCES]').sure, false, 'источников нет');
+  assert.equal(splitSources(sure.replace('высокая', 'низкая')).sure, false);
+  assert.equal(splitSources(sure.replace('высокая', 'высокая | низкая')).sure, false, 'агент вернул образец');
+  assert.deepEqual(splitSources('Ответ\n[SOURCES]\nуверенность: высокая'), { text: 'Ответ', sources: [], sure: false });
+
+  const ask = async (response, deps) => {
+    const m = mention({ message: 'почему кнопки нет?' }, { projectDir: tmpdir(), agent: async ({ prompt }) => { m.prompt = prompt; return { response }; }, ...deps });
+    m.res = await m.run(intent({ kind: 'question' }));
+    return m;
+  };
+  const good = await ask(`Скрыта\n${sure}`);
+  assert.match(good.prompt, /\[SOURCES\]/);
+  assert.deepEqual([good.res.action, good.calls.posted], ['question', [['Скрыта', 'p1']]]);
+  const weak = await ask('Наверное, скрыта');
+  assert.deepEqual([weak.res.action, weak.calls.posted, weak.calls.reacted], ['question-draft', [], ['p1']]);
+  assert.deepEqual(weak.calls.put.map((j) => [j.key, j.draft]), [['draft:p1', 'Наверное, скрыта']]);
+  // Человек за машиной: всё как раньше.
+  const manual = await ask('Наверное, скрыта', { putWork: null });
+  assert.ok(!manual.prompt.includes('[SOURCES]'));
+  assert.deepEqual(manual.calls.posted, [['Наверное, скрыта', 'p1']]);
+});
+
+test('черновик ответа: кнопка, свой текст и отказ', async () => tmp(async (root) => {
+  const b = bench(root, draftJob);
+  const go = async (n, reply) => {
+    putJob(root, { key: `draft:${n}`, kind: 'draft', lane: 'chat', project: 'front', title: 'Ответ', draft: 'Черновик', sources: [], chat }, { now: 1000 });
+    await b.go();
+    answerAsk(root, listAsks(root).find((a) => a.status === 'open').id, reply, { now: 1000 });
+    putJob(root, { ...findJob(root, `draft:${n}`, { now: 1000 }) }, { now: 1000 });
+    await b.go();
+  };
+  await go(1, { option: 0 });
+  await go(2, { text: 'Сам отвечу: да' });
+  await go(3, { option: 1 });
+  assert.deepEqual(b.posted, [['Черновик', 'r1'], ['Сам отвечу: да', 'r1']]);
+  assert.match(b.said.at(-1), /тред ждёт тебя/);
 }));
 
 test('стоп-файл держит очередь, снятие отпускает', async () => tmp(async (root) => {

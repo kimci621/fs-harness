@@ -17,7 +17,7 @@ import { runWaits } from '../waits.js';
 import { LANES, putJob } from '../auto-queue.js';
 import { createRunner } from '../auto-runner.js';
 import { resolveMrJob } from '../auto-jobs.js';
-import { issueJob, reviewJob } from '../auto-chat.js';
+import { draftJob, issueJob, reviewJob } from '../auto-chat.js';
 import { ciJob, mrWork, remindJob } from '../auto-mr.js';
 
 const BOT_STATE_ROOT = path.join(homedir(), '.local', 'state', 'fs-harness');
@@ -217,7 +217,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   const runner = forceResolve ? createRunner({
     stateRoot, loadCfg, env, makeCtx, say, now, signal: ac.signal,
     log: (m) => log(`${stamp()} ${m}`),
-    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, ci: ciJob, remind: remindJob, ...deps.handlers },
+    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, ...deps.handlers },
     retryButtons: (cfg, job) => (job.kind === 'mr' && (cfg.telegram?.allowed_user_ids ?? []).length
       ? fixButtons(job.iid, issueFixButton(stateRoot, { project: cfg.activeProject ?? '', repo: cfg.repo, iid: job.iid }), '🔁 Повторить')
       : undefined),

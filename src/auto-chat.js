@@ -119,6 +119,40 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask }, { ski
   return { text: `👀 Ревью ${title} отправил: ${count}. Апрув за тобой: ${mr.web_url}`, result: { review: mr.web_url, sent: true } };
 }
 
+// Без владельца за машиной ответ обязан назвать, откуда он взят. Блок служебный, в чат не уходит.
+export const SOURCES_RULE = [
+  'ИСТОЧНИКИ. Последним блоком ответа добавь служебную часть, в чат она не попадёт:',
+  '[SOURCES]',
+  'уверенность: высокая | низкая',
+  '- <утверждение из ответа> - <где это видно: путь и строка, ключ задачи, номер MR или коммит>',
+  '[/SOURCES]',
+  'Каждому факту в ответе нужна своя строка. Высокая уверенность - только если всё, о чём спросили, ты увидел в коде или задаче сам.',
+  'Чего не увидел, того в ответе не пиши, а уверенность ставь низкую.',
+].join('\n');
+
+export function splitSources(response) {
+  const text = String(response ?? '');
+  const block = /\[SOURCES\]([\s\S]*?)\[\/SOURCES\]/i.exec(text)?.[1] ?? '';
+  const sources = block.split('\n').map((l) => l.trim()).filter((l) => /^[-*]\s+\S/.test(l));
+  return { text: text.replace(/\[SOURCES\][\s\S]*?(\[\/SOURCES\]|$)/i, '').trim(), sources, sure: sources.length > 0 && /уверенность:\s*высокая\s*$/im.test(block) };
+}
+
+// Ответ, в котором агент не уверен: решает владелец. Его собственный текст уходит вместо черновика.
+export async function draftJob(job, { ctx, ask }) {
+  const url = await link(ctx, job.chat);
+  const { answer } = await ask({
+    key: 'send', title: 'Ответ в чат без надёжных источников', options: [SEND, 'Не отправлять'],
+    text: [
+      `Спросили: ${truncate(job.chat.text, 600)}`, `Черновик:\n${truncate(job.draft, 2000)}`,
+      job.sources.length ? `Источники:\n${truncate(job.sources.join('\n'), 600)}` : 'Источников агент не назвал.', url,
+      'Свой текст в ответ на это сообщение уйдёт в тред вместо черновика.',
+    ].join('\n\n'),
+  });
+  if (!answer || answer === 'Не отправлять') return { text: `💬 Не ответил, тред ждёт тебя: ${url}`, result: { sent: false } };
+  await sayInThread(ctx, job.chat, answer === SEND ? job.draft : answer);
+  return { result: { sent: true } };
+}
+
 // Просьба сделать что-то новое: задача в Jira на владельца и ссылка в тред. Делать её начнёт общий отбор задач.
 export async function issueJob(job, { cfg, ctx, stateRoot }, { agent = runQaAgent, jira = cmdJira } = {}) {
   const url = await link(ctx, job.chat);

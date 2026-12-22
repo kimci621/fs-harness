@@ -5,7 +5,7 @@ import { ISSUE_KEY } from './jira.js';
 import { renderTemplate } from './prompts.js';
 import { readSecret } from './secrets.js';
 import { projectByRepo } from './config.js';
-import { chatRef } from './auto-chat.js';
+import { SOURCES_RULE, chatRef, splitSources } from './auto-chat.js';
 import {
   buildQaPrompt, fetchJiraTask, findTaskBranch, formatBugAlert, getBranchDiffStat,
   parseQaResponse, runQaAgent, runQaDeploy, splitMessage,
@@ -308,22 +308,21 @@ export async function handleMention(post, intent, deps) {
     ? await fetchJiraTask({ cfg, jira }, intent.taskKey, { readSecretImpl })
     : { summary: '', description: '', technicalDetails: '' };
   const branch = intent.taskKey ? findTaskBranch(projectDir, intent.taskKey) : null;
-  const { response } = await agent({
-    prompt: buildQaPrompt({
-      taskKey: intent.taskKey ?? '',
-      taskSummary: task.summary,
-      taskDescription: task.description,
-      technicalDetails: task.technicalDetails,
-      branch: branch ?? '',
-      diffStat: getBranchDiffStat(projectDir, branch) ?? '',
-      question: post.message ?? '',
-    }),
-    cwd: projectDir,
+  const prompt = buildQaPrompt({
+    taskKey: intent.taskKey ?? '',
+    taskSummary: task.summary,
+    taskDescription: task.description,
+    technicalDetails: task.technicalDetails,
+    branch: branch ?? '',
+    diffStat: getBranchDiffStat(projectDir, branch) ?? '',
+    question: post.message ?? '',
   });
+  const raw = await agent({ prompt: putWork ? `${prompt}\n\n${SOURCES_RULE}` : prompt, cwd: projectDir });
+  const { text: response, sources, sure } = putWork ? splitSources(raw.response) : { text: raw.response, sure: true };
   // Найденный баг уходит в чат отдельным блоком, как у QA-бота: иначе разбор теряется,
   // а ответ из одного блока [BUG_DETECTED] превратился бы в пустое сообщение.
   const { hasBug, bugDetails, cleanResponse } = parseQaResponse(response);
-  await reply(hasBug
+  const answer = hasBug
     ? formatBugAlert({
       taskKey: intent.taskKey ?? '',
       bugDetails,
@@ -331,6 +330,12 @@ export async function handleMention(post, intent, deps) {
       // В отпуске подключать некого, кроме запасного контакта; «@» ставит сам formatBugAlert.
       developer: (cfg?.mentions?.fallbackContact || '').replace(/^@/, ''),
     })
-    : cleanResponse);
+    : cleanResponse;
+  if (!sure) {
+    putWork({ key: `draft:${post.id}`, kind: 'draft', lane: 'chat', title: 'Ответ в чат', draft: answer, sources, chat: chatRef(post) });
+    await mm.react(me.id, post.id, 'eyes');
+    return { action: 'question-draft', replied: false };
+  }
+  await reply(answer);
   return { action: 'question', replied: true };
 }
