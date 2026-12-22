@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { putJob, nextJob, finishJob, failJob, findJob, autoJobs } from '../src/auto-queue.js';
+import { createRunner } from '../src/auto-runner.js';
 import { cmdWatchDaemon } from '../src/commands/watch.js';
 import { snapshot, diffSnapshots, workPrint } from '../src/watch.js';
 
@@ -134,4 +135,19 @@ test('снимок: MR без реплик и коммитов 14 дней от 
   assert.equal(diffSnapshots({ v: 2, mrs: [quiet] }, { v: 2, mrs: [alive] })[0].behind, 50, 'ожил - отставание снова новость');
   const committed = await take([], { files: [], behind: 50, moved_at: '2026-12-20T00:00:00Z' });
   assert.equal(committed.stale, false, 'свой коммит - движение');
+});
+
+test('демон остановили, когда дело уже вышло: после перезапуска оно не повторяется', async () => {
+  const ac = new AbortController();
+  const said = [];
+  putJob(root, job({ key: 'remind:o/f!7', kind: 'remind', lane: 'chat' }), { now: 0 });
+  const runner = createRunner({
+    stateRoot: root, env: {}, log: () => {}, signal: ac.signal, now: () => 0, loadCfg: () => ({ repo: 'o/f' }), makeCtx: () => ({}),
+    say: async (_, text) => { said.push(text); },
+    handlers: { remind: async () => { ac.abort(); return { text: 'напомнил' }; } },
+  });
+  runner.kick('chat');
+  await runner.idle();
+  assert.equal(findJob(root, 'remind:o/f!7', { now: 0 }).status, 'done');
+  assert.deepEqual(said, ['напомнил']);
 });

@@ -34,7 +34,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     );
     try {
       const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal, stateRoot, now, log, ask })) ?? {};
-      if (signal.aborted) return;
+      // Вернулось без ошибки - сделано, даже если демон уже останавливают: повтор написал бы людям второй раз.
       finishJob(stateRoot, job, { now: now(), result: res.result ?? null });
       if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
     } catch (err) {
