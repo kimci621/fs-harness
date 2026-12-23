@@ -18,8 +18,9 @@ const FRESH_MS = 2000;
 const cache = new Map();
 export const forgetBeads = () => cache.clear();
 
-// ponytail: вызовы синхронные, на зависшей базе процесс режима стоит до 20 с на вызов. Мало - переводить на execFile.
-const LIMITS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 20_000 };
+// Пишет bd строго по одному: при четырёх писателях под нагрузкой ожидание своей очереди перевалило за 20 с.
+// ponytail: вызовы синхронные, на зависшей базе процесс режима стоит до минуты на вызов. Мало - переводить на execFile.
+const LIMITS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60_000 };
 // Чужие BEADS_*/BD_* увели бы в другую базу, а без DO_NOT_TRACK программа шлёт статистику наружу.
 const bdEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(BEADS|BD)_/.test(k))), DO_NOT_TRACK: '1' });
 const optsFor = (dir) => ({ ...LIMITS, cwd: dir, env: bdEnv() });
