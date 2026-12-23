@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { createEventStream } from './events.js';
 
 // Асинхронный запуск агента со стримом вывода. stdio:'inherit' больше нигде:
@@ -29,14 +28,26 @@ export function spawnAgent({ bin, args = [], cwd, env, signal, input = null, kee
 
   const pipe = (stream, name) =>
     new Promise((resolve) => {
-      const rl = createInterface({ input: stream, crlfDelay: Infinity });
-      rl.on('line', (text) => events.push({ t: 'log', stream: name, text }));
-      rl.on('close', resolve);
+      // Не readline: тот режет строку и на U+2028, а внутри JSON это обычный символ.
+      let rest = '';
+      const line = (raw) => raw.replace(/\r$/, '').split('\r').forEach((text) => events.push({ t: 'log', stream: name, text }));
+      stream.setEncoding('utf8');
+      stream.on('data', (chunk) => {
+        const parts = chunk.split('\n');
+        parts[0] = rest + parts[0];
+        rest = parts.pop();
+        parts.forEach(line);
+      });
+      stream.on('close', () => {
+        if (rest) line(rest);
+        resolve();
+      });
     });
   const drained = Promise.all([pipe(child.stdout, 'stdout'), pipe(child.stderr, 'stderr')]);
 
   const killProc = (sig) => {
-    if (child.exitCode !== null || child.signalCode) return;
+    // SIGKILL шлём и после выхода самого процесса: вывод ещё открыт, значит в группе кто-то остался.
+    if (sig !== 'SIGKILL' && (child.exitCode !== null || child.signalCode)) return;
     try {
       if (process.platform !== 'win32' && child.pid) {
         process.kill(-child.pid, sig);

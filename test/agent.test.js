@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createEventStream } from '../src/agent/events.js';
 import { spawnAgent } from '../src/agent/spawn.js';
 
@@ -117,3 +120,20 @@ test('spawnAgent: слушатель signal удаляется после зав
   assert.equal(listeners.length, 0, 'слушатель abort должен быть удален');
 });
 
+
+test('spawnAgent: внук глух к SIGTERM и держит вывод - после отсрочки гасим всю группу', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fsh-deaf-'));
+  try {
+    const pid = path.join(dir, 'pid');
+    const deaf = `trap "" TERM; echo $$ > ${pid}; while :; do sleep 0.1; done`;
+    const run = spawnAgent({ bin: 'sh', args: ['-c', `sh -c '${deaf}' & wait`], cwd: dir, env: process.env, killGraceMs: 200 });
+    while (!existsSync(pid) || !readFileSync(pid, 'utf8').trim()) await new Promise((r) => setTimeout(r, 20));
+    run.abort();
+    const res = await Promise.race([run.result, new Promise((r) => setTimeout(r, 3000, 'висит').unref())]);
+    if (res === 'висит') process.kill(Number(readFileSync(pid, 'utf8')), 'SIGKILL');
+    assert.notEqual(res, 'висит');
+    assert.throws(() => process.kill(Number(readFileSync(pid, 'utf8')), 0));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
