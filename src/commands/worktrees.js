@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { listWorktrees, gcWorktrees } from '../worktrees.js';
+import { sweepDeadRuns } from '../dead-runs.js';
 import { expandHome } from '../config.js';
 import { table } from '../format.js';
 import { finish } from '../output.js';
@@ -21,7 +22,10 @@ export async function cmdWorktrees(ctx, args = [], opts = {}) {
     .map((p) => (p.dir ? expandHome(p.dir) : null))
     .filter(Boolean);
 
+  sweepDeadRuns({ root: runsRoot });
+
   if (sub === 'gc') {
+    const mrState = async (repo, iid) => (await ctx.g.getMR(repo, iid)).state;
     const olderThanDays = opts['older-than'] !== undefined
       ? Number(opts['older-than'])
       : (ctx.cfg?.workspace?.gcOlderThanDays ?? 7);
@@ -35,6 +39,7 @@ export async function cmdWorktrees(ctx, args = [], opts = {}) {
         olderThanDays,
         dryRun: true,
         g: ctx.g,
+        mrState,
         repo: ctx.repo,
       });
       const result = { ok: true, dry_run: true, count: candidates.length, worktrees: candidates };
@@ -69,6 +74,7 @@ export async function cmdWorktrees(ctx, args = [], opts = {}) {
       olderThanDays,
       dryRun: true,
       g: ctx.g,
+      mrState,
       repo: ctx.repo,
     });
 
@@ -91,6 +97,7 @@ export async function cmdWorktrees(ctx, args = [], opts = {}) {
       olderThanDays,
       dryRun: false,
       g: ctx.g,
+      mrState,
       repo: ctx.repo,
       say: (msg) => { if (!opts.json) console.log(msg); },
     });

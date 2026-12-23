@@ -8,6 +8,7 @@ import { cmdResolveAll } from './resolve-all.js';
 import { gitProbe } from './resolve-all.js';
 import { loadConfig, expandHome } from '../config.js';
 import { gcWorktrees, runHasCommit } from '../worktrees.js';
+import { sweepDeadRuns } from '../dead-runs.js';
 import { gcLocks } from '../locks.js';
 import { createGlab } from '../glab.js';
 import { createCtx } from '../registry.js';
@@ -287,7 +288,14 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
       }
     }
   };
+  // Нужна ли папка упавшего рана, зависит от его MR.
+  const mrState = async (repo, iid) => {
+    const cfg = Object.keys(loadCfg(env, {}).projects ?? {}).map((name) => loadCfg(env, { project: name })).find((c) => c.repo === repo);
+    if (!cfg) throw new Error(`${repo} нет в конфиге`);
+    return (await makeCtx(cfg).g.getMR(repo, iid)).state;
+  };
   let lastGc = 0;
+  let lastDead = -Infinity;
   let lastWaits = -Infinity;
   let lastSweep = now();
   let storeDown = false; // о сломанной базе говорим один раз
@@ -298,8 +306,20 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
       cycle++;
       beat();
 
-      // Авто-gc worktree: не чаще раза в час
       const rootCfg = loadCfg(env, {});
+      // Умершие раны ищем раз в минуту, их папки убираем сразу.
+      if (now() - lastDead >= 60_000) {
+        lastDead = now();
+        try {
+          const dead = sweepDeadRuns({ root: opts.runsDir ? expandHome(opts.runsDir) : undefined });
+          for (const { id, meta } of dead) log(`${stamp()} ран ${id} брошен: процесс ${meta.pid} умер посреди работы`);
+          if (dead.length) lastGc = -Infinity;
+        } catch (err) {
+          log(`${stamp()} проверка умерших ранов упала - ${err.message}`);
+        }
+      }
+
+      // Авто-gc worktree: не чаще раза в час
       const gcDays = rootCfg.workspace?.gcOlderThanDays ?? 7;
       if (gcDays > 0 && now() - lastGc >= 3600_000) {
         lastGc = now();
@@ -315,6 +335,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
             olderThanDays: gcDays,
             dryRun: false,
             now: now(),
+            mrState,
             say: (msg) => log(`${stamp()} ${msg}`),
           });
           if (cleaned?.length) {

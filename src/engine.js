@@ -5,7 +5,7 @@ import path from 'node:path';
 import { setImmediate as turn } from 'node:timers/promises';
 import { createEventStream } from './agent/events.js';
 import { parseClaudeLine, parseAgyLine, parseOpencodeLine } from './agent/stream.js';
-import { createRun, saveArtifact, readRun, appendEvent, patchRunMeta, runIsActive, MAX_ARCHIVES } from './agent/journal.js';
+import { createRun, saveArtifact, readRun, appendEvent, patchRunMeta, runIsActive, touchRun, MAX_ARCHIVES } from './agent/journal.js';
 import { appendCost } from './costs.js';
 import { spawnAgent } from './agent/spawn.js';
 import { dropGitHooks, fixGates, GATE_ROUNDS, readReport, redGates, redReport, stampReport } from './gates.js';
@@ -21,6 +21,7 @@ import { pickTier, tierAgents } from './tier.js';
 import { confirm } from './ui.js';
 import { makeLogger, finish } from './output.js';
 import { fmtDuration, hhmmss } from './format.js';
+import { saveLocalWork } from './worktrees.js';
 import { getTelegramTarget, postTelegram, runMessage } from './notify.js';
 import { approvalNonce, sendApprovalRequest } from './tgbot.js';
 import { CliError } from './errors.js';
@@ -33,7 +34,7 @@ export const JUDGE_GATES = ['pre-push', 'advisory', 'none'];
 export const RESUMABLE = ['agent_failed', 'canceled', 'agent_rate_limited', 'agent_timeout', 'judge_rate_limited'];
 
 // Не дали доработать: остановка или лимит. Действие забирает назад то, что записало как сделанное.
-const INTERRUPTED = ['canceled', 'agent_rate_limited', 'judge_rate_limited'];
+const INTERRUPTED = ['canceled', 'run_dropped', 'agent_rate_limited', 'judge_rate_limited'];
 
 // Как агент продолжает свою же сессию: claude резюмит по --resume, agy — по --conversation, opencode — по --session.
 // Агента вне списка на доделку не зовём: без сессии он начал бы с нуля и затёр бы сделанное.
@@ -220,8 +221,13 @@ export function runAction(spec, ctx, input, opts = {}) {
   const a = spec.action;
   const events = createEventStream();
   const ac = new AbortController();
-  // Остановка демона гасит ран так же, как Ctrl+C в терминале.
-  const stop = () => ac.abort();
+  let publishing = false;
+  // Остановка демона гасит ран так же, как Ctrl+C в терминале. run_dropped - ран больше не нужен: MR влит или ветка ушла вперёд.
+  const stop = () => {
+    if (publishing && opts.signal.reason?.code === 'run_dropped') return; // половина ответов в тредах хуже лишней минуты
+    ac.abort(opts.signal.reason);
+  };
+  const dropped = () => (ac.signal.reason?.code === 'run_dropped' ? ac.signal.reason : null);
   if (opts.signal?.aborted) stop();
   else opts.signal?.addEventListener('abort', stop, { once: true });
   let runDir = null;
@@ -271,7 +277,12 @@ export function runAction(spec, ctx, input, opts = {}) {
     }
   }
 
+  // Длинная сессия молчит десятки минут. Время журнала говорит соседям, что ран жив.
+  const beat = setInterval(() => { if (runDir) touchRun(runDir); }, 60_000);
+  beat.unref?.();
+
   const result = go().finally(async () => {
+    clearInterval(beat);
     // Ctrl+C убивает и синхронный git push: он падает раньше, чем дойдёт очередь до обработчика сигнала.
     await turn();
     await turn();
@@ -287,7 +298,9 @@ export function runAction(spec, ctx, input, opts = {}) {
     },
     async (err) => {
       // Погашенные агент и судья падают со своими кодами, а причина одна - остановка.
-      const code = ac.signal.aborted ? 'canceled' : err.code ?? 'failed';
+      const drop = dropped();
+      const code = drop ? 'run_dropped' : ac.signal.aborted ? 'canceled' : err.code ?? 'failed';
+      const message = drop?.message ?? err.message;
       if (INTERRUPTED.includes(code)) a.interrupted?.(x);
       // Провал сохраняем как состояние рана: без него не отличить упавший ран от живого,
       // а id упавшего рана человек должен получить в хвосте ошибки.
@@ -295,15 +308,15 @@ export function runAction(spec, ctx, input, opts = {}) {
         patchRunMeta(runDir, {
           state: 'failed',
           pid: null,
-          error: { code, message: err.message, retry_after: err.retry_after ?? null, phase: currentPhase, at: new Date().toISOString() },
+          error: { code, message, retry_after: err.retry_after ?? null, phase: currentPhase, at: new Date().toISOString() },
           session_id: x.sessionId ?? x.sessions?.main ?? null,
           agent_cost: x.agentCost ?? null,
         });
         err.run = runDir.id;
         err.runDir = runDir.dir;
       }
-      await notify(false, err);
-      emit({ t: 'error', code, message: err.message, retry_after: err.retry_after ?? null });
+      if (!drop) await notify(false, err); // о брошенном скажет тот, кто бросил
+      emit({ t: 'error', code, message, retry_after: err.retry_after ?? null });
       events.close();
       recordRunCost();
       throw err;
@@ -331,8 +344,28 @@ export function runAction(spec, ctx, input, opts = {}) {
     }
   }
 
+  // С начала публикации ран не бросаем.
+  async function publish() {
+    ac.signal.throwIfAborted();
+    publishing = true;
+    x.published = (a.publish ? await a.publish(x) : null) ?? {};
+    x.phase('publish', 'done');
+  }
+
+  // Папка брошенного рана не нужна, а незапушенное из неё остаётся в журнале.
+  function keepAfterDrop() {
+    try {
+      saveLocalWork(runDir, ws.dir, ws.branch);
+      return false;
+    } catch (err) {
+      x.say(`⚠ Незапушенную работу не сохранил, папка остаётся: ${err.message}`);
+      return true;
+    }
+  }
+
   async function go() {
     try {
+      ac.signal.throwIfAborted();
       if (opts.resumeOf) return await goResume();
       x.phase('context', 'start');
       x.target = await resolveTarget(a.target, ctx, input.query);
@@ -351,7 +384,8 @@ export function runAction(spec, ctx, input, opts = {}) {
       });
       x.run = runDir;
       // Сразу живой: подготовка идёт минуты, а ротация соседних ранов видит только meta.json.
-      patchRunMeta(runDir, { id: runDir.id, action: spec.name, created_at: new Date().toISOString(), state: 'running', pid: process.pid });
+      const started = new Date().toISOString();
+      patchRunMeta(runDir, { id: runDir.id, action: spec.name, created_at: started, started_at: started, state: 'running', pid: process.pid });
 
       // Изоляция до контекста: промпту нужны и путь worktree, и доступность зависимостей.
       x.phase('isolate', 'start');
@@ -396,6 +430,7 @@ export function runAction(spec, ctx, input, opts = {}) {
         id: runDir.id,
         action: spec.name,
         created_at: new Date().toISOString(),
+        started_at: started,
         agent: x.opts.agent,
         plan_agent: a.plan ? (opts.planAgent ?? a.plan.agent ?? a.agent.default) : null,
         tier: x.tier ?? null,
@@ -432,8 +467,7 @@ export function runAction(spec, ctx, input, opts = {}) {
       x.verdict = await settle(x);
       const parked = await maybePark(x);
       if (parked) return parked;
-      x.published = (a.publish ? await a.publish(x) : null) ?? {};
-      x.phase('publish', 'done');
+      await publish();
 
       const res = a.result(x);
       keep = Boolean(opts.keepWorktree);
@@ -442,6 +476,7 @@ export function runAction(spec, ctx, input, opts = {}) {
       return res;
     } finally {
       // Без return: он проглатывал летящее исключение и действие возвращало undefined.
+      if (ws && dropped() && (meta?.isolation ?? a.isolation) === 'ephemeral-worktree') keep = keepAfterDrop();
       if (ws) ws.cleanup(keep);
     }
   }
@@ -472,9 +507,10 @@ export function runAction(spec, ctx, input, opts = {}) {
 
     runDir = { id: saved.id, dir: saved.dir };
     x.run = runDir;
-    meta = { ...m, error: null, state: 'running', pid: process.pid };
+    const live = { error: null, state: 'running', pid: process.pid, started_at: new Date().toISOString() };
+    meta = { ...m, ...live };
     // Сразу на диск: иначе до первой записи gc видит failed и сносит worktree под агентом
-    patchRunMeta(runDir, { state: 'running', pid: process.pid, error: null });
+    patchRunMeta(runDir, live);
     x.pre = m.pre;
     x.plan = saved.read('plan.md') ?? null;
 
@@ -501,8 +537,7 @@ export function runAction(spec, ctx, input, opts = {}) {
     x.verdict = await settle(x);
     const parked = await maybePark(x);
     if (parked) return parked;
-    x.published = (a.publish ? await a.publish(x) : null) ?? {};
-    x.phase('publish', 'done');
+    await publish();
 
     const res = a.result(x);
     keep = Boolean(opts.keepWorktree);

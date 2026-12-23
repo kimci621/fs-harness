@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { CliError } from '../errors.js';
@@ -66,7 +66,8 @@ export function pruneRuns({
   }
 
   // 2. Прун по количеству (keep)
-  const remaining = candidates.filter((e) => !toDelete.has(e));
+  // Незапушенную работу убранной папки (left.bundle) число ранов не вытесняет: неделю она ждёт человека.
+  const remaining = candidates.filter((e) => !toDelete.has(e) && !(now - e.createdAt < 7 * 86_400_000 && existsSync(path.join(e.dir, 'left.bundle'))));
   if (typeof keep === 'number' && keep >= 0) {
     for (const e of remaining.slice(keep)) {
       toDelete.add(e);
@@ -176,6 +177,12 @@ export function runIsActive(meta, dir, { now = Date.now(), staleMs = 300_000 } =
 export function appendEvent(run, event) {
   if (!run?.dir || event?.t === 'delta') return;
   appendFileSync(path.join(run.dir, 'events.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n');
+}
+
+// Ран жив, хотя событий нет: обновить время журнала.
+export function touchRun(run) {
+  const now = new Date();
+  try { utimesSync(path.join(run.dir, 'events.jsonl'), now, now); } catch { /* событий ещё не было */ }
 }
 
 export function readEvents(run) {

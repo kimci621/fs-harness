@@ -80,14 +80,14 @@ export function listWorktrees({
     // Классификация статуса:
     // run-alive: живой ран (running / pending_approval)
     // task: ветка не fs-harness/* (task-worktree под задачу)
-    // run-done: завершённый ран (done / failed / expired)
+    // run-done: завершённый ран (done / failed / expired) или брошенный (abandoned)
     // orphan: сирота (рана в журнале нет)
     let status = 'orphan';
     if (meta?.state === 'running' || meta?.state === 'pending_approval') {
       status = 'run-alive';
     } else if (branch && !branch.startsWith('fs-harness/')) {
       status = 'task';
-    } else if (meta && ['done', 'failed', 'expired'].includes(meta.state)) {
+    } else if (meta && ['done', 'failed', 'expired', 'abandoned'].includes(meta.state)) {
       status = 'run-done';
     } else {
       status = 'orphan';
@@ -142,6 +142,7 @@ export function listWorktrees({
       age_days,
       ...(sizes ? { size_mb } : {}),
       status,
+      run: runInfo?.id ?? null,
       run_state: meta?.state ?? null,
     });
   }
@@ -174,21 +175,52 @@ export function resolveProjectDir(dir, projectDirs = []) {
 // Локальная работа: незакоммиченные правки, начатый merge/rebase/cherry-pick или коммиты
 // HEAD и ветки рана, которых нет ни в одной удалённой ветке.
 const IN_PROGRESS = ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply'];
+const uncommitted = (git, dir) =>
+  Boolean(git(['status', '--porcelain'])) || IN_PROGRESS.some((m) => existsSync(path.resolve(dir, git(['rev-parse', '--git-path', m]))));
+const runHeads = (git, dir, branch) =>
+  ['HEAD', ...(branch && git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], dir, { allowFail: true }) ? [`refs/heads/${branch}`] : [])];
+
 export function hasLocalWork(dir, branch = null) {
   const git = makeGit(dir);
   try {
-    if (git(['status', '--porcelain'])) return true;
-    if (IN_PROGRESS.some((m) => existsSync(path.resolve(dir, git(['rev-parse', '--git-path', m]))))) return true;
-    const heads = ['HEAD'];
-    if (branch && git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], dir, { allowFail: true })) heads.push(branch);
-    return git(['rev-list', '--count', ...heads, '--not', '--remotes']) !== '0';
+    if (uncommitted(git, dir)) return true;
+    return git(['rev-list', '--count', ...runHeads(git, dir, branch), '--not', '--remotes']) !== '0';
   } catch {
     return true; // не смогли проверить — считаем, что работа есть
   }
 }
 
-// Очистка старых worktree: orphan и run-done старше olderThanDays, упавшие раны без локальной работы,
-// а также закрытые/смёрдженные task-worktree.
+// Незапушенную работу временной копии складываем в журнал рана: left.bundle, обычный git bundle с тем, чего нет
+// на сервере. Возвращает путь или null, если сохранять нечего. Не патч: он теряет мержи.
+export function saveLocalWork(run, dir, branch = null) {
+  if (!hasLocalWork(dir, branch)) return null;
+  const git = makeGit(dir);
+  if (uncommitted(git, dir)) {
+    // Коммит только ради bundle, его никто не пушит: хуки и подпись не нужны.
+    const quiet = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=fsh', '-c', 'user.email=fsh@localhost'];
+    git(['add', '-A']);
+    git([...quiet, 'commit', '--allow-empty', '-m', 'fsh: незакоммиченное из брошенной рабочей копии']);
+  }
+  const file = path.join(run.dir, 'left.bundle');
+  git(['bundle', 'create', file, ...runHeads(git, dir, branch), '--not', '--remotes']);
+  return file;
+}
+
+const MR_OVER = { merged: 'MR влит', closed: 'MR закрыт' };
+
+// Почему папка рана больше не нужна, не дожидаясь срока. null - пока нужна: ран ещё можно доиграть.
+async function uselessBecause({ id, meta }, runs, mrState) {
+  if (meta.state === 'abandoned') return 'ран брошен: его процесс умер';
+  if (meta.state !== 'failed' || !meta.repo || !meta.mr) return null;
+  const again = runs.some((r) => r.id !== id && r.meta.repo === meta.repo && r.meta.mr === meta.mr && r.meta.action === meta.action
+    && Date.parse(r.meta.created_at) > Date.parse(meta.created_at));
+  if (again) return `после него был новый ран по !${meta.mr}`;
+  return (mrState && MR_OVER[await mrState(meta.repo, meta.mr)]) ?? null;
+}
+
+// Очистка worktree: брошенные раны, упавшие, которые уже не доиграть, orphan и run-done старше olderThanDays,
+// упавшие без локальной работы, а также закрытые/смёрдженные task-worktree.
+// mrState(repo, iid) → состояние MR в GitLab.
 export async function gcWorktrees({
   root = WORKTREE_ROOT,
   runsRoot = RUNS_DIR,
@@ -197,9 +229,12 @@ export async function gcWorktrees({
   dryRun = false,
   g = null,
   repo = null,
+  mrState = null,
   say = () => {},
   now = Date.now(),
 } = {}) {
+  const runs = readMetas(runsRoot);
+  const runOf = (wt) => (wt.status === 'run-done' ? runs.find((r) => r.id === wt.run) : null);
   const all = listWorktrees({ root, runsRoot, projectDirs, now, sizes: false });
   const candidates = [];
 
@@ -207,7 +242,14 @@ export async function gcWorktrees({
     if (wt.status === 'run-alive') continue;
 
     if (wt.status === 'orphan' || wt.status === 'run-done') {
-      if (wt.age_days >= olderThanDays) {
+      const run = runOf(wt);
+      const useless = run && await uselessBecause(run, runs, mrState).catch((err) => {
+        say(`⚠ !${run.meta.mr}: не узнал, жив ли MR - ${err.message}`);
+        return null;
+      });
+      if (useless) {
+        candidates.push({ ...wt, reason: useless });
+      } else if (wt.age_days >= olderThanDays) {
         candidates.push({ ...wt, reason: `${wt.status} старше ${olderThanDays} дн (${wt.age_days} дн)` });
       } else if (wt.run_state === 'failed' && wt.age_days >= 1 && !hasLocalWork(wt.dir, wt.branch)) {
         // Агент упал, ничего не сделав: сутки на resume, потом копия проекта не нужна
@@ -237,7 +279,16 @@ export async function gcWorktrees({
   }
 
   const deleted = [];
-  for (const wt of candidates) {
+  // Пока спрашивали GitLab, упавший ран могли начать доигрывать.
+  const resumed = new Set(readMetas(runsRoot).filter((r) => r.meta.state === 'running').map((r) => r.meta.worktree));
+  for (const wt of candidates.filter((c) => !resumed.has(c.dir))) {
+    const run = runOf(wt);
+    try {
+      if (run) saveLocalWork(run, wt.dir, wt.branch);
+    } catch (err) {
+      say(`⚠ Незапушенную работу не сохранил, папка остаётся ${wt.dir}: ${err.message}`);
+      continue;
+    }
     const projDir = resolveProjectDir(wt.dir, projectDirs);
     try {
       removeWorktree(projDir || wt.dir, wt.dir, wt.branch, say);

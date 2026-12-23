@@ -18,7 +18,8 @@ src/ui.js               спиннер, live-таблица, waitJob (опрос
 src/format.js           иконки статусов, humanize, таблицы, строки MR
 src/commands/*.js       по файлу на команду: mrs, mr, jobs, run, deploy, commit, doctor, ask, agent-guide, mr-comments, mr-thread (mr reply/resolve), prompts, jira, task, growthbook, flow, init, mm, runs, retry, resume, publish, revise, bot, auto, worktrees, worker, resolve-all
 src/commands/resolve-all.js все мои открытые MR параллельно под локом MR: conflict в режиме sync → threads → реплика в тред задачи в MM
-src/worktrees.js        инвентаризация и gc временных worktree (orphan, run-done, task; упавший ран без локальной работы — через сутки)
+src/worktrees.js        инвентаризация и gc временных worktree (orphan, run-done, task; упавший ран без локальной работы — через сутки, брошенный и тот, что уже не доиграть, — сразу); saveLocalWork — незапушенное перед удалением папки в left.bundle рана
+src/dead-runs.js        sweepDeadRuns: ран, чей процесс умер, получает state abandoned
 src/commands/worktrees.js команда fsh worktrees: список и очистка (gc)
 src/locks.js            файловые локи по ветке/MR (<repo>:<branch>|<repo>:mr<iid>) для сериализации; gcLocks убирает локи мёртвых pid (часовой цикл демона)
 src/worker.js           пул воркеров: параллельное исполнение заданий очереди (concurrency, attempts)
@@ -83,7 +84,7 @@ src/checks.js           коды выхода проверок проекта д
 src/judge/providers/    cli (процесс claude), opencode (opencode run без инструментов, подписка Go) и openai (всё OpenAI-совместимое)
 src/prompts/judge/*.md  рубрики по ролям — файл на роль
 src/prompts/flows/*.md  сценарии работы для агента: протокол на файл, description во front-matter
-src/engine.js           runAction: фазы действия, события, изоляция, гейт судьи; resumeOf — доигрывание упавшего рана в том же worktree/сессии; runActionCLI, judgeRun
+src/engine.js           runAction: фазы действия, события, изоляция, гейт судьи; остановка с причиной run_dropped (ран больше не нужен) убирает и папку, начатую публикацию не прерывает; resumeOf — доигрывание упавшего рана в том же worktree/сессии; runActionCLI, judgeRun
 src/publish.js          publish <runId>: доопубликовать упавший на push/build ран без агента и судьи; reconstructPre для ранов без meta.pre
 src/actions/*.js        декларации действий (conflict, ci-fix, threads, review, analyze, implement): precheck/context/verify/publish и блок action
 src/actions/implement.js реализация задачи Jira: план (opus) → код (opencode) → ревью судьёй (до 3) → push + черновик MR; в ревью отправляет fsh task submit
