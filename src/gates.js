@@ -1,10 +1,12 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { runSkill } from './skill-run.js';
 import { gitInTurn, sh } from './checks.js';
 import { opencodeOff as whyNoOpencode } from './cross-review.js';
 import { CliError } from './errors.js';
+import { truncate } from './format.js';
+import { getTelegramTarget, postTelegram } from './notify.js';
 import { authHint } from './workspace.js';
 
 // Проверки владельца перед push: хуки PreToolUse из его настроек и pre-push репозитория. Push делает
@@ -64,32 +66,56 @@ const MY_REVIEW = /\/my-review\//;
 
 // Отчёт сессии проверок: её ответ остаётся в папке рана, а этот файл fsh сам отдаёт людям после push.
 const reportPath = (run) => path.join(run.dir, 'gates-report.md');
+const text = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim() : '');
 
 export const mrReport = (run) => ({
   path: reportPath(run),
-  what: 'Это комментарий к MR: программа отправит его после push от имени владельца, прочитают коллеги. По порядку: блок скриншотов, который напечатал скрипт съёмки, если ты снимал; итог ревью в форме, которую проект требует для описаний MR; подтверждённые находки, которые ты не исправлял, с тем, что из-за них увидит пользователь. Пиши простым языком и по правилам проекта для описаний MR, только то, что проверено на деле.',
+  what: 'Это комментарий к MR: программа отправит его после push от имени владельца, прочитают коллеги. По порядку: блок скриншотов, который напечатал скрипт съёмки, если ты снимал; итог ревью в форме, которую проект требует для описаний MR; подтверждённые находки, которые ты не исправлял, с тем, что из-за них увидит пользователь. Пиши простым языком и по правилам проекта для описаний MR, только то, что проверено на деле. Локальные пути, ключи, лимиты моделей и устройство этих проверок коллегам не показывай.',
 });
 
 export const ownerReport = (run) => ({
   path: reportPath(run),
   what: 'Это сообщение владельцу в Telegram, до 2500 знаков, обычный текст без разметки и таблиц: подтверждённые находки, которые ты не исправлял, от серьёзных к мелким, по строке на каждую, и полные ссылки на скриншоты, если снимал. Находок нет - так и напиши.',
-  // Из-за сообщения владельцу push не держим, но и молча находки не теряем. Отчёт для MR обязателен.
-  none: `Проверки прошли, но отчёта не оставили. Их ответ: ${path.join(run.dir, 'gates-1-answer.txt')}`,
+  optional: true, // из-за сообщения владельцу push не держим
 });
 
-export const readReport = (run) => (existsSync(reportPath(run)) ? readFileSync(reportPath(run), 'utf8').trim() : null);
-
-export async function postReport({ g, repo }, iid, report, say) {
-  if (!report) return;
-  await g.createNote(repo, iid, report);
-  say(`📎 Итог проверок приложен к MR !${iid}.`);
+// Сессия отработала. Рядом с отчётом пишем коммит: судья ещё может вернуть код агенту.
+export function stampReport(run, report, sha, round) {
+  if (report.optional && !text(report.path)) writeFileSync(report.path, `Проверки прошли, но отчёта не оставили. Их ответ: ${path.join(run.dir, `gates-${round}-answer.txt`)}`);
+  writeFileSync(`${report.path}.sha`, sha);
 }
 
-export const lacking = (files = []) => files.filter((f) => !existsSync(f.path)).map((f) => `Нет файла ${f.path}. ${f.what}`);
+export const readReport = (run, sha) => (text(`${reportPath(run)}.sha`) === sha ? text(reportPath(run)) : '') || null;
+
+// Что не так с отчётом. Пока сессии проверок не было, он и не нужен.
+export function redReport(run, report, sha) {
+  if (!existsSync(`${report.path}.sha`)) return [];
+  const body = readReport(run, sha);
+  if (!body) return [`Нет файла ${report.path} про последний коммит. ${report.what}`];
+  return !report.optional && body.includes(homedir()) ? [`В ${report.path} есть локальные пути. ${report.what}`] : [];
+}
+
+// После push работа уже в origin: сбой доставки её не отменяет, но и отчёт не должен пропасть.
+export async function tellOwner(message, { opts, say }) {
+  const to = getTelegramTarget(opts.cfg);
+  if (!to) return say(`⚠ Telegram не настроен, владельцу не ушло:\n${message}`);
+  await postTelegram(to, truncate(message, 3500), { fetchImpl: opts.fetchImpl })
+    .catch((err) => say(`⚠ Владельцу не ушло (${err.message}):\n${message}`));
+}
+
+export async function postReport(mr, { ctx: { g, repo }, opts, report, say }) {
+  if (!report) return;
+  try {
+    await g.createNote(repo, mr.iid, report);
+    say(`📎 Итог проверок приложен к MR !${mr.iid}.`);
+  } catch (err) {
+    await tellOwner(`MR !${mr.iid}: комментарий с итогом проверок не ушёл (${err.message}), приложи сам. ${mr.web_url}\n\n${report}`, { opts, say });
+  }
+}
 
 // Что не пускает push. plan: { branch, fresh, commands, files } - см. gates у действий.
 export async function redGates(ws, plan, { home, signal, say = () => {}, opencodeOff = whyNoOpencode } = {}) {
-  const red = lacking(plan.files);
+  const red = (plan.files ?? []).filter((f) => !existsSync(f.path)).map((f) => `Нет файла ${f.path}. ${f.what}`);
   const hooks = plan.fresh ? bashHooks(ws.dir, home) : [];
   let off; // спрашиваем opencode один раз и только если напоминание сработало
   for (const command of plan.commands ?? []) {
@@ -123,7 +149,7 @@ export async function redGates(ws, plan, { home, signal, say = () => {}, opencod
 // В живой ветке код писали и до этого рана: его баги - находки для людей, а не повод для правок. Лишние
 // правки судья отклоняет, и вместе с ними пропадает вся работа.
 const fixRule = ({ work, report }) => (work
-  ? `Твоя работа здесь - только ${work}. Подтверждённые critical и high почини и закоммить, если их внесла она. Всё, что было в ветке раньше или пришло из цели, не правь, даже если там баг: такие находки только опиши в ${report.path}.`
+  ? `Твоя работа здесь - только ${work}. Подтверждённые critical и high почини и закоммить, если их внесла она. Всё, что было в ветке раньше или пришло из цели, не правь, даже если там баг: такие находки только опиши в ${report.path}. Есть файл ${path.join(path.dirname(report.path), 'cross-review.txt')} - это ответ прошлого ревью, неисправленное оттуда проверь и впиши туда же.`
   : 'Подтверждённые critical и high почини и закоммить в этой ветке, остальное честно перечисли там, где этого требует описание MR.');
 
 export const gatePrompt = (ws, plan, red) => `Код готов и принят, но проверки владельца репозитория не пускают его в origin. Человека рядом нет: спросить некого, решай сам и доведи до конца.

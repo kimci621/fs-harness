@@ -114,9 +114,10 @@ test('зависимости скопированы без npm ci: postinstall �
   commit('mkdir -p .gen && echo готово > .gen/tsconfig.json');
   mkdirSync(path.join(nuxt, 'node_modules'));
   const take = (strategy, onEvent) => acquireWorkspace({ mode: 'ephemeral-worktree', action: 'conflict', project: nuxt, ref: 'main', key: strategy, root: wtRoot, deps: { strategy }, onEvent });
-  for (const strategy of ['clone', 'link']) {
+  // По ссылке postinstall писал бы в node_modules основного чекаута.
+  for (const [strategy, ran] of [['clone', true], ['link', false]]) {
     const ws = await take(strategy);
-    assert.ok(existsSync(path.join(ws.dir, '.gen', 'tsconfig.json')), strategy);
+    assert.equal(existsSync(path.join(ws.dir, '.gen', 'tsconfig.json')), ran, strategy);
     assert.equal(ws.deps.available, true);
     ws.cleanup(false);
   }
@@ -128,6 +129,14 @@ test('зависимости скопированы без npm ci: postinstall �
   assert.equal(ws.deps.available, false);
   assert.match(events.join('\n'), /postinstall/);
   ws.cleanup(false);
+
+  // Набор пакетов в ветке другой: проверок всё равно не будет.
+  writeFileSync(path.join(nuxt, 'package-lock.json'), '{}');
+  const other = [];
+  const stale = await take('clone', (t) => other.push(t));
+  assert.equal(stale.deps.available, false);
+  assert.doesNotMatch(other.join('\n'), /postinstall/);
+  stale.cleanup(false);
 });
 
 test('deps strategy none: зависимости не переносятся и это не ошибка', async () => {

@@ -83,6 +83,9 @@ export function parseReplies(text, openIds) {
   return replies;
 }
 
+// Границы работы рана: остальное в живой ветке ревью не чинит.
+const WORK = (ws) => `правки по тредам ревью, коммиты после ${ws.base}`;
+
 export const threadsAction = {
   name: 'threads',
   kind: 'action',
@@ -211,7 +214,7 @@ export const threadsAction = {
       // поведение fsh threads по умолчанию: руками его никто двадцать минут ждать не станет.
       // Один раз на ран: доделка после судьи кросс-ревью не перезапускает.
       if (opts.crossReview && !pre.crossReview) {
-        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, signal: opts.signal });
+        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, signal: opts.signal, run, work: WORK(ws) });
       }
       // Коммиты считаем после кросс-ревью: его правки уже в ветке, и судья обязан их увидеть.
       const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));
@@ -243,11 +246,11 @@ export const threadsAction = {
     gates: ({ target: mr, facts, ws, run }) => (facts.commits_ahead ? {
       branch: mr.source_branch,
       about: `MR: ${mr.web_url}, цель ${mr.target_branch}.\nОтветы в треды лежат в ${path.join(run.dir, 'replies.json')}, программа отправит их после push. Если после твоей работы ответ стал неправдой (снял скриншоты, дописал тест, поменял код), поправь его текст, формат файла не меняй.`,
-      work: `правки по тредам ревью, коммиты после ${ws.base}`,
+      work: WORK(ws),
       report: mrReport(run),
     } : null),
 
-    async publish({ ctx, target: mr, ws, facts, report, say }) {
+    async publish({ ctx, opts, target: mr, ws, facts, report, say }) {
       const { g, repo } = ctx;
       if (facts.commits_ahead > 0) {
         say(`⬆ Пушу в ${mr.source_branch}…`);
@@ -257,7 +260,7 @@ export const threadsAction = {
           throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');
         }
         say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
-        await postReport(ctx, mr.iid, report, say);
+        await postReport(mr, { ctx, opts, report, say });
       } else {
         say('ℹ Правок в коде нет — пушить нечего, только ответы.');
       }

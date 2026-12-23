@@ -150,7 +150,7 @@ resolve target → precheck → (skip?) → context → isolate → plan? → pr
 | `prompt` | имя шаблона в `src/prompts/` |
 | `plan` | `{agent, prompt}` — необязательный планировщик до исполнителя; его текст уходит в `plan` |
 | `mechanical` | необязательно, `{run(x), left(x)}`: `run` делает работу без агента и отдаёт текст или `null`, `left` - промпт агенту, если после неё осталось что чинить (`conflict`: чистый мерж target) |
-| `gates(x)` | необязательно, только при `opts.gates` (автономный режим): `{branch, fresh, commands, files, about, work, report}` - что проверить хуками владельца перед push (см. `gates.js`); `work` - что сделал ран: чужое в ветке проверки не чинят; `report` - файл с итогом для людей, движок отдаёт его в `publish` и `result` полем `report` |
+| `gates(x)` | необязательно, только при `opts.gates` (автономный режим): `{branch, fresh, commands, files, about, work, report}` - что проверить хуками владельца перед push (см. `gates.js`); `work` - что сделал ран: чужое в ветке проверки не чинят; `report` - файл с итогом для людей, движок отдаёт его в `publish` полем `report`, если он про последний коммит |
 | `judge` | `{gate: 'pre-push'\|'advisory'\|'none', role, maxRevise?}` |
 | `agent` | `{default}` — имя профиля из `agents` в конфиге, перебивается `--agent` |
 | `precheck(x)` | до изоляции: посчитать факты, решить `skip`, отдать описание workspace |

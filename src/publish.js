@@ -168,7 +168,7 @@ export async function publishRun(runId, deps = {}) {
     facts: { ...(m.facts ?? {}), head_sha: m.head_sha },
     verdict,
     run: { id: saved.id, dir: saved.dir },
-    report: readReport(saved),
+    report: readReport(saved, m.head_sha),
     say,
     emit: () => {},
   };

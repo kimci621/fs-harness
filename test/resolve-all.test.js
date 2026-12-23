@@ -142,9 +142,3 @@ test('failure: временный сбой несёт transient и retry_after, 
   const noCommits = new CliError('Агент не создал коммитов в worktree.', 1, 'agent_failed');
   assert.equal(failure(noCommits).transient, undefined);
 });
-
-test('resolve-all: находки проверок после обновления ветки доезжают до отчёта', async () => {
-  const runAction = async () => ({ ok: true, run: 'r1', head_sha: 'abc', findings: 'старый баг в форме' });
-  const res = await cmdResolveAll(ctx(), { only: ['3'], yes: true, asObject: true }, { probe, runAction, mm: async () => {}, locksRoot: locksRoot() });
-  assert.equal(res.mrs[0].sync.findings, 'старый баг в форме');
-});

@@ -8,7 +8,7 @@ import { parseClaudeLine, parseAgyLine, parseOpencodeLine } from './agent/stream
 import { createRun, saveArtifact, readRun, appendEvent, patchRunMeta, runIsActive, MAX_ARCHIVES } from './agent/journal.js';
 import { appendCost } from './costs.js';
 import { spawnAgent } from './agent/spawn.js';
-import { dropGitHooks, fixGates, GATE_ROUNDS, lacking, readReport, redGates } from './gates.js';
+import { dropGitHooks, fixGates, GATE_ROUNDS, readReport, redGates, redReport, stampReport } from './gates.js';
 import { renderTemplate } from './prompts.js';
 import { judge, isApproved, formatVerdict } from './judge/index.js';
 import { buildAcceptancePayload } from './judge/payload.js';
@@ -544,14 +544,13 @@ export function runAction(spec, ctx, input, opts = {}) {
   async function settle(x) {
     let verdict = await accept(x);
     const plan = opts.gates ? a.gates?.(x) : null;
-    if (!plan) return verdict;
-    for (let round = 1; ; round++) {
+    for (let round = 1; plan; round++) {
       x.phase('gates', 'start');
       const red = await redGates(ws, plan, { home: opts.home, signal: ac.signal, say: x.say });
-      // Отчёт ждём, только если проверкам было что делать.
-      if (round > 1 && plan.report && !plan.report.none) red.push(...lacking([plan.report]));
+      if (plan.report) red.push(...redReport(runDir, plan.report, x.facts.head_sha));
       if (!red.length) {
-        if (round > 1 && plan.report) x.report = readReport(runDir) || plan.report.none;
+        dropGitHooks(ws);
+        x.phase('gates', 'done');
         break;
       }
       saveArtifact(runDir, `gates-${round}.txt`, red.join('\n\n'));
@@ -563,10 +562,10 @@ export function runAction(spec, ctx, input, opts = {}) {
       saveArtifact(runDir, `gates-${round}-answer.txt`, said);
       const before = x.facts.head_sha + x.extra; // extra - то, что уйдёт людям: ответы в треды
       await collect(x);
+      if (plan.report) stampReport(runDir, plan.report, x.facts.head_sha, round);
       if (x.facts.head_sha + x.extra !== before) verdict = await accept(x);
     }
-    dropGitHooks(ws);
-    x.phase('gates', 'done');
+    x.report = readReport(runDir, x.facts.head_sha); // его отдаёт людям publish
     return verdict;
   }
 

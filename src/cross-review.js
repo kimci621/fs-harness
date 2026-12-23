@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
+import { saveArtifact } from './agent/journal.js';
 import { gitInTurn } from './checks.js';
 import { CliError } from './errors.js';
 
@@ -75,9 +76,12 @@ export function skipReason(err, bin = 'claude') {
   return `${detail.slice(-300) || 'ошибка запуска'}${exit}`;
 }
 
-export async function runCrossReview({ cwd, timeoutMs = CROSS_REVIEW_TIMEOUT_MS, execImpl = execFileAsync, signal } = {}) {
+// work - границы работы рана. Отдельно от /my-review: слова после него скилл читает как имя ревьюера.
+const scopeArgs = (work) => (work ? ['--append-system-prompt', `Твоя работа здесь - только ${work}. Баги, которые внесла она, чини. Всё, что было в ветке раньше или пришло из цели, не правь, даже если там баг: такие находки только перечисли в ответе.`] : []);
+
+export async function runCrossReview({ cwd, work, timeoutMs = CROSS_REVIEW_TIMEOUT_MS, execImpl = execFileAsync, signal } = {}) {
   try {
-    const { stdout } = await execImpl('claude', ['-p', '--model', 'claude-opus-5-6', '--effort', 'high', '/my-review'], {
+    const { stdout } = await execImpl('claude', ['-p', '--model', 'claude-opus-5-6', '--effort', 'high', ...scopeArgs(work), '/my-review'], {
       cwd,
       timeout: timeoutMs,
       // Сигнал рана: человек гасит fsh up — двадцатиминутный claude умирает вместе с демоном.
@@ -107,9 +111,9 @@ export async function opencodeOff({ execImpl = execFileAsync, signal } = {}) {
   }
 }
 
-export async function reviewIfOpencode({ cwd, execImpl, signal } = {}) {
+export async function reviewIfOpencode({ cwd, work, execImpl, signal } = {}) {
   const skipped = await opencodeOff({ execImpl, signal });
-  return skipped ? { ok: false, skipped } : runCrossReview({ cwd, execImpl, signal });
+  return skipped ? { ok: false, skipped } : runCrossReview({ cwd, work, execImpl, signal });
 }
 
 // Пути, которые изменил кросс-ревью, из `git status --porcelain -z`. Именно пути, а не
@@ -150,7 +154,7 @@ export function dirtyFingerprint(git, dir) {
 // в факты, в тред и в вердикт судьи.
 // statOf — чем мерить свою работу рана. Дефолт (journal своих коммитов) верен для threads и
 // urgent-fix; conflict передаёт свой: его решение живёт внутри мерж-коммита.
-export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode, statOf, signal }) {
+export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode, statOf, signal, run, work }) {
   let stat;
   try {
     stat = statOf ? statOf() : ownDiffStat(ws.git, { base: ws.base, cwd: ws.dir });
@@ -169,7 +173,7 @@ export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode
   // по списку путей: файл мог быть грязным до скилла, а скилл правит именно его — такая правка
   // обязана уехать в коммит, иначе находка ревьюера пропадает молча.
   const before = dirtyFingerprint(ws.git, ws.dir);
-  const res = await runImpl({ cwd: ws.dir, signal });
+  const res = await runImpl({ cwd: ws.dir, work, signal });
   if (!res.ok) {
     say(`⚠ Кросс-ревью не прогнано: ${res.skipped}`);
     return { ran: false, skipped: res.skipped };
@@ -198,6 +202,8 @@ export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode
   }
   // Отчёт скилла — в журнал рана (say пишет события рана), а не в факты: судье он не нужен,
   // а двадцать минут чужого вывода раздули бы его payload.
+  // Файл читает сессия проверок: неисправленное она переносит в отчёт людям.
+  if (res.output && run) saveArtifact(run, 'cross-review.txt', res.output);
   if (res.output) say(`Кросс-ревью:\n${res.output}`);
   return { ran: true, skipped: null };
 }

@@ -109,6 +109,13 @@ test('execImpl кинул не-Error — всё равно ok:false со skipped
   assert.match(empty.skipped, /\S/);
 });
 
+test('границы работы доезжают до скилла отдельно от его аргументов', async () => {
+  let args;
+  await runCrossReview({ cwd: '/tmp', work: 'правки по тредам', execImpl: async (_f, a) => { args = a; return { stdout: '' }; } });
+  assert.match(args[args.indexOf('--append-system-prompt') + 1], /правки по тредам[^]*не правь/);
+  assert.equal(args.at(-1), '/my-review');
+});
+
 test('причина берётся из stderr с кодом выхода, а не из "Command failed"', async () => {
   const execImpl = async () => {
     const err = new Error('Command failed: claude -p /my-review\n');

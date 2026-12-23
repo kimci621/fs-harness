@@ -347,7 +347,7 @@ export const ciFixAction = {
         throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');
       }
       say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
-      await postReport(ctx, mr.iid, report, say);
+      await postReport(mr, { ctx, opts, report, say });
 
       const freshMR = await g.getMR(repo, mr.iid);
       const pipeline = await ensureMRPipeline(g, repo, freshMR || mr);

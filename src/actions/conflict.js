@@ -10,7 +10,7 @@ import { checksFact, runChecksInTurn } from '../checks.js';
 import { makeGit, WORKTREE_ROOT, GIT_MAX_BUFFER } from '../workspace.js';
 import { CliError } from '../errors.js';
 import { crossReviewStep, diffStat } from '../cross-review.js';
-import { ownerReport, pushInTurn } from '../gates.js';
+import { ownerReport, pushInTurn, tellOwner } from '../gates.js';
 
 // Что показать судье: дифф решения, а не мержа. base..HEAD на мерж-коммите — это все
 // коммиты target (живой случай: 188 коммитов, 13 тысяч строк), решение в них тонет и
@@ -87,6 +87,9 @@ export function mergePurity(git, dir, source, targetRef) {
 }
 
 const redChecks = (facts) => (Array.isArray(facts.checks) ? facts.checks.filter((ch) => ch.exit_code !== 0) : []);
+
+// Границы работы рана: остальное в живой ветке ревью не чинит.
+const WORK = 'решение конфликтов с целевой веткой MR и починка того, что сломалось от этого мержа';
 
 export const conflictAction = {
   name: 'conflict',
@@ -241,7 +244,7 @@ export const conflictAction = {
       'Функциональность обеих сторон должна остаться рабочей, приоритет веток равный.',
 
     // Механические факты после агента. Ни одного «по словам агента».
-    async verify({ ws, pre, opts, say, signal }) {
+    async verify({ ws, pre, run, opts, say, signal }) {
       const { git, dir, base } = ws;
       // Незавершённый мерж — не результат: коммита нет, а конфликтники висят в индексе.
       // Без этой проверки ран «успешно» пушит несуществующее решение (живой случай из e2e-теста).
@@ -261,7 +264,7 @@ export const conflictAction = {
       // решения — её порог не пропускает, и это правильно: своего кода в ней нет.
       if (opts.crossReview && !pre.crossReview) {
         pre.crossReview = await crossReviewStep({
-          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, statOf: () => diffStat(scope.diff), signal: opts.signal,
+          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, statOf: () => diffStat(scope.diff), signal: opts.signal, run, work: WORK,
         });
         // Скилл мог дописать коммит — дифф решения и список файлов снимаем заново.
         scope = resolutionScope(git, dir, base, pre.conflictFiles);
@@ -292,12 +295,12 @@ export const conflictAction = {
     gates: ({ target: mr, facts, mechanical, run }) => (mechanical || facts.pure_merge ? null : {
       branch: mr.source_branch,
       about: `MR: ${mr.web_url}, цель ${mr.target_branch}.`,
-      work: `решение конфликтов с ${mr.target_branch} и починка того, что сломалось от этого мержа`,
+      work: WORK,
       report: ownerReport(run),
     }),
 
     // Единственное место, где происходит push. Зовётся только после approve.
-    async publish({ ctx, opts, target: mr, ws, facts, say, signal }) {
+    async publish({ ctx, opts, target: mr, ws, facts, report, say, signal }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу в ${mr.source_branch}…`);
       await pushInTurn(ws, mr.source_branch, { signal });
@@ -306,6 +309,8 @@ export const conflictAction = {
         throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');
       }
       say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
+      // До сборки: упадёт она - следующая попытка работы не найдёт, и находки пропали бы.
+      if (report) await tellOwner(`MR !${mr.iid} ${mr.title}: ветку обновил. Нашло ревью, сам не правил:\n${mr.web_url}\n\n${report}`, { opts, say });
 
       // Пайплайн build жмёт fsh, не агент.
       const freshMR = await g.getMR(repo, mr.iid);
@@ -346,7 +351,7 @@ export const conflictAction = {
       plan.steps.forEach((s, i) => log(`   ${i + 1}. ${s}`));
     },
 
-    result({ target: mr, run, pre, facts, verdict, published, report, say }) {
+    result({ target: mr, run, pre, facts, verdict, published, say }) {
       say(pre.sync ? `✅ Ветка MR !${mr.iid} обновлена от ${mr.target_branch}, build успешен.` : `✅ Конфликт решён, MR !${mr.iid} обновлён, build успешен.`);
       return {
         ok: true,
@@ -357,7 +362,6 @@ export const conflictAction = {
         conflict_files: pre.conflictFiles,
         cross_review: facts.cross_review,
         sync: Boolean(pre.sync),
-        findings: report ?? null,
         judge: verdict
           ? { decision: verdict.decision, confidence: verdict.confidence, summary: verdict.summary, profile: verdict.meta.profile, cost: verdict.meta.cost }
           : { skipped: true },

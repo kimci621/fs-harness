@@ -80,7 +80,7 @@ export async function acquireWorkspace({
   const baseSha = git(['rev-parse', 'HEAD'], dir);
   const copied = rules ? copyRules(git, project, dir) : [];
 
-  const resolved = await provideDeps(deps.strategy ?? 'clone', project, dir, onEvent);
+  const resolved = await provideDeps(git, deps.strategy ?? 'clone', project, dir, onEvent);
   if (copied.length) formatRules(dir, copied, onEvent);
 
   return workspace({
@@ -220,7 +220,7 @@ const DEPS = [['node_modules', 'package-lock.json'], ['vendor', 'composer.lock']
 
 // node_modules и vendor в worktree. cp -Rc — APFS clonefile: секунды и ноль байт, при этом
 // полная изоляция (общий .cache не мешает параллельным ранам). Асинхронно: соседние раны не ждут копию.
-async function provideDeps(strategy, project, dir, onEvent) {
+async function provideDeps(git, strategy, project, dir, onEvent) {
   if (!DEPS_STRATEGIES.includes(strategy)) throw new CliError(`Неизвестная стратегия deps "${strategy}". Допустимо: ${DEPS_STRATEGIES.join(', ')}.`, 1, 'config_invalid');
   const have = DEPS.filter(([name, lock]) => existsSync(path.join(project, name)) && (name === 'node_modules' || existsSync(path.join(project, lock)))).map(([name]) => name);
   if (strategy === 'none') return { available: false, strategy, reason: 'strategy: none' };
@@ -237,7 +237,8 @@ async function provideDeps(strategy, project, dir, onEvent) {
         if (strategy === 'link' && name !== 'vendor') symlinkSync(src, dest);
         else await execFileAsync('cp', ['-Rc', src, dest]);
       }
-      await postinstall(dir);
+      // По ссылке он писал бы в основной чекаут, а с чужим набором пакетов проверок всё равно не будет.
+      if (strategy === 'clone' && lockMatches(git, project, dir)) await postinstall(dir);
     }
     return { available: true, strategy };
   } catch (err) {

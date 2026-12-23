@@ -111,6 +111,7 @@ test('publish: отчёт проверок доезжает и при доопу
   const { dir, head } = makeWorktree('report');
   const run = makeRun({ meta: { worktree: dir, project_dir: project, branch: 'fs-harness/report', base: 'origin/dev', head_sha: head, facts: {}, pre: { branch: 'b', target: 'dev' } } });
   writeFileSync(path.join(runsDir, run.id, 'gates-report.md'), '## Скриншоты\n');
+  writeFileSync(path.join(runsDir, run.id, 'gates-report.md.sha'), head);
   const published = [];
   await publishRun(run.id, { ctx: ctx(), find: () => stubSpec(published), runsDir });
   assert.equal(published[0].report, '## Скриншоты');
