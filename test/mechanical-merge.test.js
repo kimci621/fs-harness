@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runActionCLI } from '../src/engine.js';
 import { conflictAction } from '../src/actions/conflict.js';
+import { gone } from './gone.js';
 
 let root, origin, project, called;
 const git = (args, cwd = project) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -124,7 +125,7 @@ const stopWhen = async (file, start) => {
   assert.equal(err.code, 'canceled', err.message);
   assert.ok(Date.now() - at < 5000, 'ждали конца команды');
   await new Promise((r) => setTimeout(r, 50));
-  assert.throws(() => process.kill(Number(readFileSync(file, 'utf8')), 0), 'команда проекта осталась жить');
+  assert.ok(await gone(file), 'команда проекта осталась жить');
 };
 
 test('демон остановили во время проверки: она погашена, ничего не запушено', async () => {

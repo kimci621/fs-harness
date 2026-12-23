@@ -8,6 +8,7 @@ import { inTurn, runChecksInTurn } from '../src/checks.js';
 import { crossReviewStep } from '../src/cross-review.js';
 import { pushInTurn, redGates } from '../src/gates.js';
 import { acquireWorkspace } from '../src/workspace.js';
+import { gone } from './gone.js';
 
 // Соседние MR разбирает один процесс: долгая команда одного не должна останавливать остальных.
 let dir;
@@ -73,7 +74,7 @@ test('проверки: остановка демона гасит саму пр
   await assert.rejects(run, (e) => e.code === 'canceled');
   assert.ok(Date.now() - t0 < 5000);
   await sleep(50);
-  assert.throws(() => process.kill(Number(readFileSync(alive, 'utf8').trim()), 0), 'процесс проверки остался жить');
+  assert.ok(await gone(alive), 'процесс проверки остался жить');
 });
 
 test('проверки: упал сам запуск - это ошибка, а не зелёный результат', async () => {
@@ -164,7 +165,7 @@ test('push завис: снимаем его по таймауту вместе 
   await assert.rejects(pushInTurn(ws, 'feature/x', { timeoutMs: 500 }), (e) => e.code === 'git_failed' && /не уложился/.test(e.message));
   assert.ok(Date.now() - t0 < 5000);
   assert.equal(await inTurn(() => 'дальше'), 'дальше');
-  assert.throws(() => process.kill(Number(readFileSync(pid, 'utf8')), 0), 'pre-push остался жить');
+  assert.ok(await gone(pid), 'pre-push остался жить');
   assert.equal(ws.git(['ls-remote', 'origin', 'refs/heads/feature/x']), '');
 });
 

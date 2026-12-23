@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createEventStream } from '../src/agent/events.js';
 import { spawnAgent } from '../src/agent/spawn.js';
+import { gone } from './gone.js';
 
 const drain = async (stream) => {
   const out = [];
@@ -132,7 +133,7 @@ test('spawnAgent: внук глух к SIGTERM и держит вывод - по
     const res = await Promise.race([run.result, new Promise((r) => setTimeout(r, 3000, 'висит').unref())]);
     if (res === 'висит') process.kill(Number(readFileSync(pid, 'utf8')), 'SIGKILL');
     assert.notEqual(res, 'висит');
-    assert.throws(() => process.kill(Number(readFileSync(pid, 'utf8')), 0));
+    assert.ok(await gone(pid));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
