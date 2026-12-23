@@ -1,5 +1,4 @@
-import { setTimeout as sleep } from 'node:timers/promises';
-import { autoJobs, claimJob, closeJob, failJob, finishJob, LANES, nextJob, patchJob, releaseJobs, returnJob, subjectOf, WIDTH } from './auto-queue.js';
+import { autoJobs, claimJob, closeJob, failJob, LANES, nextJob, recordStep, releaseJobs, returnJob, subjectOf, wakeJob, WIDTH } from './auto-queue.js';
 import { askOwner, currentAsk, listAsks } from './asks.js';
 import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
@@ -43,18 +42,6 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     }
   }
 
-  // Дело сделано, а база не ответила: ждём её. Взять дело заново нельзя, людям уже написали.
-  async function finish(job, result) {
-    for (;;) {
-      try {
-        return finishJob(stateRoot, job, { now: now(), result });
-      } catch (err) {
-        log(`дело ${job.key} сделано, но не записано, повторю - ${err.message}`);
-        await sleep(retryMs, null, { signal });
-      }
-    }
-  }
-
   async function work(job, run, jobSignal) {
     let cfg;
     try {
@@ -74,9 +61,9 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     );
     const busy = (iid) => [...lanes.values()].some((running) => running.has(subjectOf({ project: job.project, iid })));
     try {
-      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal: jobSignal, stateRoot, now, log, ask, busy })) ?? {};
+      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal: jobSignal, stateRoot, now, log, ask, busy, retryMs })) ?? {};
       // Вернулось без ошибки - сделано, даже если демон уже останавливают: повтор написал бы людям второй раз.
-      await finish(job, res.result ?? null);
+      await recordStep(stateRoot, job, { result: res.result ?? null }, { signal, done: true, now, log, retryMs });
       live.delete(job.key);
       if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
     } catch (err) {
@@ -135,8 +122,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     const [asked, open] = [new Set(asks.map((a) => a.job)), new Set(asks.filter((a) => a.status === 'open').map((a) => a.job))];
     for (const j of autoJobs(stateRoot, { now: now() })) {
       if (j.status !== 'wait' || j.error?.code !== 'waiting_owner' || j.next_at <= now() || !asked.has(j.key) || open.has(j.key)) continue;
-      patchJob(stateRoot, j.key, { next_at: now() }, { now: now() });
-      log(`дело ${j.key}: ответ уже есть, продолжаю`);
+      if (wakeJob(stateRoot, j.key, { now: now() })) log(`дело ${j.key}: ответ уже есть, продолжаю`);
     }
   }
 

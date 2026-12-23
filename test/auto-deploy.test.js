@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { deployJob, pickSlot, shootStand, standUrl } from '../src/auto-deploy.js';
 import { findJob, patchJob, putJob } from '../src/auto-queue.js';
+import { forgetBeads } from '../src/beads.js';
 import { CliError } from '../src/errors.js';
 import { handleMention } from '../src/mentions.js';
 import { createMattermost } from '../src/mattermost.js';
@@ -58,7 +59,7 @@ async function world(fn, over = {}) {
   };
   putJob(root, { key: 'deploy:p', kind: 'deploy', lane: 'stand', query: 'feature/FIT-7', slot: null, backend: false, chat: { channel: 'c', root: 'r', post: 'p', text: 'выкати' }, ...w.job }, { now: 1 });
   w.read = () => findJob(root, 'deploy:p', { now: 1 });
-  w.step = () => deployJob(w.read(), { cfg: w.cfg, ctx: { g: w.g, repo: 'team/front', mm: () => mm }, signal: new AbortController().signal, stateRoot: root }, {
+  w.step = () => deployJob(w.read(), { cfg: w.cfg, ctx: { g: w.g, repo: 'team/front', mm: () => mm }, signal: new AbortController().signal, stateRoot: root, retryMs: 5 }, {
     deploy: async (g, repo, args) => { w.log.push(`выкладка:${args.join('→')}`); return w.deploy(); },
     shoot: async (o) => { w.log.push('съёмка'); return w.shoot(o); },
   });
@@ -213,3 +214,16 @@ test('Mattermost: файл уходит формой, его id - в пост', 
   assert.equal(calls[0].headers['content-type'], undefined, 'границу формы ставит fetch');
   assert.deepEqual(JSON.parse(calls[1].body), { channel_id: 'c', message: 'Снимки', root_id: 'r', file_ids: ['f1'] });
 });
+
+test('база моргнула сразу после выкладки: второй раз не катим', () => world(async (w) => {
+  const store = path.join(w.root, 'beads', '.beads');
+  w.deploy = () => {
+    renameSync(store, `${store}-off`);
+    forgetBeads();
+    setTimeout(() => { renameSync(`${store}-off`, store); forgetBeads(); }, 30);
+    return { mr: 7 };
+  };
+  await w.step();
+  assert.equal(w.log.filter((l) => l.startsWith('выкладка')).length, 1);
+  assert.equal(w.read().at.told, true);
+}, { cfg: { projectDir: '/нет' } }));

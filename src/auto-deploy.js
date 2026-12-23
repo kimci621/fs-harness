@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { patchJob } from './auto-queue.js';
+import { recordStep } from './auto-queue.js';
 import { sayInThread } from './auto-chat.js';
 import { cmdDeploy } from './commands/deploy.js';
 import { expandHome } from './config.js';
@@ -88,10 +88,10 @@ export async function shootStand({ cfg, ctx, mr, url, dir, signal }, { skill = r
   }
 }
 
-export async function deployJob(job, { cfg, ctx, signal, stateRoot }, { deploy = cmdDeploy, shoot = shootStand } = {}) {
+export async function deployJob(job, { cfg, ctx, signal, stateRoot, log, retryMs }, { deploy = cmdDeploy, shoot = shootStand } = {}) {
   const { g, repo } = ctx;
   const at = { ...job.at };
-  const save = (patch) => patchJob(stateRoot, job.key, { at: Object.assign(at, patch) });
+  const save = (patch) => recordStep(stateRoot, job, { at: Object.assign(at, patch) }, { signal, log, retryMs });
   const label = job.backend ? 'бэкенд' : 'фронт';
   let mr;
   try {
@@ -103,13 +103,13 @@ export async function deployJob(job, { cfg, ctx, signal, stateRoot }, { deploy =
         await sayInThread(ctx, job.chat, `Все стенды заняты открытыми MR. Скажи, какой можно занять:\n${busy.map((b) => `- dev${b.slot}: ${about(b)}`).join('\n')}`);
         return { result: { deploy: 'busy' } };
       }
-      save({ slot, was });
+      await save({ slot, was });
     }
     if (!at.done) {
       const res = await deploy(g, repo, [String(mr.iid), at.slot], { asObject: true, quiet: true, buildJob: cfg.buildJob || undefined });
       // Стенд выкачен: сбой чата ниже повторит только ответ.
       const { iid, title, web_url, source_branch, target_branch } = mr;
-      save({ done: true, url: standUrl(cfg, at.slot) || res.deploy?.web_url || '', mr: { iid, title, web_url, source_branch, target_branch } });
+      await save({ done: true, url: standUrl(cfg, at.slot) || res.deploy?.web_url || '', mr: { iid, title, web_url, source_branch, target_branch } });
     }
     if (!at.told) {
       await sayInThread(ctx, job.chat, [
@@ -117,7 +117,7 @@ export async function deployJob(job, { cfg, ctx, signal, stateRoot }, { deploy =
         at.was ? `До этого там была ${about(at.was)}.` : '',
         at.url,
       ].filter(Boolean).join('\n'));
-      save({ told: true });
+      await save({ told: true });
     }
   } catch (err) {
     if (!FINAL.has(err.code)) throw err;

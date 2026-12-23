@@ -1,5 +1,6 @@
-import { existsSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { bdProblem, bdVersion, beadId, beadsDir, createBead, ensureBeads, gcBeads, importBeads, listBeads, showBead, updateBead } from './beads.js';
 import { CliError } from './errors.js';
 import { truncate } from './format.js';
@@ -49,7 +50,9 @@ function jobOf(bead, now) {
   if (bead.status === 'blocked') return { ...wait, next_at: waitsOwner(job) ? job.next_at : NEVER };
   // beads хранит срок до секунды: разошёлся сильнее - его поменял человек.
   const until = Date.parse(bead.defer_until ?? '') || NEVER;
-  return { ...wait, next_at: Math.abs(until - job.next_at) < 1000 ? job.next_at : until };
+  // Вопрос владельцу лежит как blocked. Отложено - значит, это сделал человек, и ответ на вопрос дело не будит.
+  const error = waitsOwner(job) ? null : job.error;
+  return { ...wait, error, next_at: Math.abs(until - job.next_at) < 1000 ? job.next_at : until };
 }
 
 const labelsOf = (job) => [job.kind, job.project, job.abandoned && 'abandoned'].filter(Boolean);
@@ -109,6 +112,10 @@ export const patchJob = (stateRoot, key, patch, { now } = {}) => edit(stateRoot,
   now, keepState: !['status', 'next_at', 'error'].some((k) => k in patch),
 });
 
+// Владелец ответил: дело, которое ждёт ответа, берём сразу. Отложенное руками не будим.
+export const wakeJob = (stateRoot, key, { now = Date.now() } = {}) => edit(stateRoot, key, (cur) => (
+  cur.status === 'wait' && waitsOwner(cur) ? { ...cur, next_at: now } : null), { now });
+
 // Следующее дело полосы: самое давнее из тех, чьё время пришло. busy - то, что уже в работе.
 export function nextJob(stateRoot, lane, { now = Date.now(), busy = new Map() } = {}) {
   return autoJobs(stateRoot, { now })
@@ -116,9 +123,42 @@ export function nextJob(stateRoot, lane, { now = Date.now(), busy = new Map() } 
     .sort((a, b) => a.next_at - b.next_at || String(a.key).localeCompare(String(b.key)))[0] ?? null;
 }
 
-// Взять в работу. null - дело успели закрыть или отложить.
-export const claimJob = (stateRoot, job, { now = Date.now() } = {}) => edit(stateRoot, job.key, (cur) => (
-  cur.status === 'wait' && cur.next_at <= now ? { ...cur, status: 'work', run: { pid: process.pid, at: now }, abandoned: null } : null), { now });
+// Шаг, который уже случился снаружи: тред в MR, задача в Jira, сообщение в чат. Сначала он ложится файлом рядом с базой,
+// потом в базу: она может не ответить, а режим - остановиться раньше, и без отметки дело написало бы людям второй раз.
+const stepFile = (stateRoot, key) => path.join(stateRoot, 'auto-steps', `${beadId(key)}.json`);
+
+function saveStep(stateRoot, key, now) {
+  const file = stepFile(stateRoot, key);
+  if (!existsSync(file)) return;
+  const { rev, patch, done } = JSON.parse(readFileSync(file, 'utf8'));
+  if (done) finishJob(stateRoot, { key, rev }, { ...patch, now });
+  else patchJob(stateRoot, key, patch, { now });
+  rmSync(file);
+}
+
+// Записать шаг и дождаться базы. done - дело сделано целиком. Остановили раньше - шаг запишет claimJob.
+export async function recordStep(stateRoot, job, patch, { signal, done = false, now = Date.now, log = () => {}, retryMs = 60_000 } = {}) {
+  const file = stepFile(stateRoot, job.key);
+  for (;;) {
+    try {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(`${file}.tmp`, JSON.stringify({ key: job.key, rev: job.rev, patch, done }));
+      renameSync(`${file}.tmp`, file);
+      return saveStep(stateRoot, job.key, now());
+    } catch (err) {
+      log(`дело ${job.key}: шаг сделан, но в базу не записан, повторю - ${err.message}`);
+      await sleep(retryMs, null, { signal });
+    }
+  }
+}
+
+// Взять в работу. null - дело успели закрыть или отложить, либо оно уже сделано, а записать это раньше не вышло.
+// run.again - прошлый раз оборвался неизвестно где.
+export function claimJob(stateRoot, job, { now = Date.now() } = {}) {
+  saveStep(stateRoot, job.key, now);
+  return edit(stateRoot, job.key, (cur) => (cur.status === 'wait' && cur.next_at <= now
+    ? { ...cur, status: 'work', run: { pid: process.pid, at: now, ...(cur.abandoned ? { again: true } : {}) }, abandoned: null, error: null } : null), { now });
+}
 
 // Вернуть начатое: возьмут снова сразу, попытка не в счёт. abandoned - работу никто не заканчивал, процесс умер.
 export const returnJob = (stateRoot, job, { now = Date.now(), abandoned = false } = {}) => edit(stateRoot, job.key, (cur) => (

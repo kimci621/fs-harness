@@ -5,7 +5,7 @@ import { EXEC_AGENT as FIX_AGENT, isBackend, urgentFixAction } from './actions/u
 import { readRun } from './agent/journal.js';
 import { cantDo, issueFromChat, sayInThread } from './auto-chat.js';
 import { stage } from './auto-jira.js';
-import { autoJobs, patchJob, putJob } from './auto-queue.js';
+import { autoJobs, putJob, recordStep } from './auto-queue.js';
 import { cmdJira, issueUrl } from './commands/jira.js';
 import { branchFor, cmdTask, moveOnStart, notReady } from './commands/task.js';
 import { expandHome } from './config.js';
@@ -77,7 +77,7 @@ async function intake({ key, urgent, projectDir, at, save, ask, signal }, skill)
       if (!/^status:\s*dev\b/m.test(readFileSync(res.passport, 'utf8'))) throw new CliError(`Приём ${key} закрыт на словах, а в паспорте статус другой: ${res.passport}`, 1, 'intake_empty');
       return { passport: res.passport };
     }
-    save({ round: (at.round ?? 0) + 1, questions: res.questions });
+    await save({ round: (at.round ?? 0) + 1, questions: res.questions });
   }
 }
 
@@ -90,19 +90,19 @@ async function build(action, args, more, { cfg, ctx, projectDir, at, save, signa
         return await run(action, ctx, [], { ...opts, resumeOf: at.run, agent: agentOf(at.run) });
       } catch (err) {
         if (!NO_RESUME.has(err.code)) throw err;
-        save({ run: null });
+        await save({ run: null });
       }
     }
     return await run(action, ctx, args, { ...opts, ...more });
   } catch (err) {
-    if (err.run) save({ run: err.run });
+    if (err.run) await save({ run: err.run });
     throw err;
   }
 }
 
 const agentOfRun = (id) => readRun(id).meta.agent;
 
-export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { skill = runSkill, run = runActionCLI, task = cmdTask, jira = cmdJira, agentOf = agentOfRun } = {}) {
+export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now, log, retryMs }, { skill = runSkill, run = runActionCLI, task = cmdTask, jira = cmdJira, agentOf = agentOfRun } = {}) {
   const key = job.issue;
   const { g, repo } = ctx;
   const j = ctx.jira();
@@ -110,7 +110,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
   const projectDir = expandHome(cfg.projectDir);
   // Сделанное помнится, пока дело не закрыто: повторная просьба из чата не начинает задачу заново.
   const at = job.at && !job.at.over ? { ...job.at } : { started_at: now() };
-  const save = (patch) => patchJob(stateRoot, job.key, { at: Object.assign(at, patch) });
+  const save = (patch) => recordStep(stateRoot, job, { at: Object.assign(at, patch) }, { signal, log, retryMs });
   const me = (await j.myself()).accountId;
   let issue;
   // Приём и код идут часами: за это время задачу могли отдать другому, а её поля заполнить.
@@ -121,7 +121,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
   const isMine = await mine();
   const title = `${key} ${issue.fields.summary}`;
   const stop = async (why) => {
-    save({ over: true });
+    await save({ over: true });
     if (job.chat) await sayInThread(ctx, job.chat, cantDo(cfg));
     return { text: `🙋 ${escapeHtml(title)}\nСам не доведу: ${escapeHtml(truncate(why, 1500))}\n${url}`, result: { task: 'human' } };
   };
@@ -133,7 +133,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
   if (!at.mr) {
     const [open] = (await g.listOpenMRs(repo, { source_branch: branch })) ?? [];
     // Ран дошёл до MR, а записать это не успели.
-    if (open && at.coding) save({ mr: open.iid, pushed_at: now() });
+    if (open && at.coding) await save({ mr: open.iid, pushed_at: now() });
     else if (open) return stop(`по ней уже есть MR ${open.web_url}`);
     else {
       const like = await g.api(repo, `/repository/branches?per_page=100&search=${encodeURIComponent(branch)}`);
@@ -145,19 +145,19 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
     if (stage(issue.fields.status) > 1) return stop(`она уже в статусе «${issue.fields.status.name}»`);
     const res = await intake({ key, urgent: job.kind === 'fix', projectDir, at, save, ask, signal }, skill);
     if (res.stop) return stop(res.stop);
-    save({ passport: res.passport });
+    await save({ passport: res.passport });
     if (!(await mine())) return stop(taken);
   }
 
   if (!at.mr) {
     if (!at.coding) {
       await moveOnStart(ctx, key, issue.fields.status.name);
-      save({ coding: true });
+      await save({ coding: true });
     }
     const target = epicOf(stateRoot, cfg.activeProject, key)?.branch ?? cfg.targetBranch;
     try {
       const res = await build(implementAction, [key], { target, passport: at.passport, agent: EXEC_AGENT }, { cfg, ctx, projectDir, at, save, signal, stateRoot }, { run, agentOf });
-      save({ mr: res.mr.iid, fields: res.fields ?? {}, pushed_at: now() });
+      await save({ mr: res.mr.iid, fields: res.fields ?? {}, pushed_at: now() });
       if (!(await mine())) return stop(`MR !${res.mr.iid} открыт, но задача уже не твоя: ${taken}`);
     } catch (err) {
       if (REFUSED.has(err.code)) return stop(err.message);
@@ -187,7 +187,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
     // Правило владельца: сдача упала - показать ошибку и остановиться, руками цепочку не собирать.
     return stop(`код готов, а сдача не прошла: ${err.message}\n${mr.web_url}`);
   }
-  save({ over: true });
+  await save({ over: true });
   if (job.chat) await sayInThread(ctx, job.chat, `Сделал, MR в ревью: ${mr.web_url}`);
   return { text: `✅ ${escapeHtml(title)}\nСделал и отправил в ревью: ${mr.web_url}`, result: { task: 'submitted', mr: mr.web_url } };
 }
@@ -195,7 +195,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now }, { 
 // Срочная поломка из чата. Мой открытый MR по этой задаче чиним на месте, остальное идёт путём новой задачи:
 // моя, ещё не начатая - по ней, иначе заводим баг.
 export async function fixJob(job, api, deps = {}) {
-  const { cfg, ctx, signal, stateRoot } = api;
+  const { cfg, ctx, signal, stateRoot, log, retryMs } = api;
   const { run = runActionCLI, agentOf = agentOfRun } = deps;
   const projectDir = expandHome(cfg.projectDir);
   if (job.issue) return taskJob(job, api, deps);
@@ -210,7 +210,7 @@ export async function fixJob(job, api, deps = {}) {
     const mrs = (await ctx.g.listOpenMRs(ctx.repo, { source_branch: branchFor(job.about, cfg.branchPattern) })) ?? [];
     if (job.at?.run || mrs.some((m) => m.author?.username === me)) {
       const at = { ...job.at };
-      const save = (patch) => patchJob(stateRoot, job.key, { at: Object.assign(at, patch) });
+      const save = (patch) => recordStep(stateRoot, job, { at: Object.assign(at, patch) }, { signal, log, retryMs });
       const post = { id: job.chat.post, channel_id: job.chat.channel, root_id: job.chat.root, message: job.chat.text };
       let mr;
       try {
@@ -230,7 +230,7 @@ export async function fixJob(job, api, deps = {}) {
   }
   if (!issue) issue = await issueFromChat(job, api, { kind: 'bug', related: job.about ? issueUrl(ctx, job.about) : '' }, { agent: deps.agent, jira: deps.jira });
   // Задача уже есть: повтор после сбоя чата не должен завести вторую.
-  patchJob(stateRoot, job.key, { issue: issue.key });
+  await recordStep(stateRoot, job, { issue: issue.key }, { signal, log, retryMs });
   await sayInThread(ctx, job.chat, `Чиню здесь: ${issueUrl(ctx, issue.key)}`);
   return taskJob({ ...job, issue: issue.key }, api, deps);
 }

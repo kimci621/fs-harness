@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { answerAsk, askOwner, listAsks } from '../src/asks.js';
-import { findJob, putJob } from '../src/auto-queue.js';
-import { forgetBeads } from '../src/beads.js';
+import { findJob, patchJob, putJob } from '../src/auto-queue.js';
+import { beadId, forgetBeads } from '../src/beads.js';
 import { createRunner } from '../src/auto-runner.js';
 import { cmdBot } from '../src/commands/bot.js';
 import { cmdQuestion } from '../src/commands/question.js';
@@ -160,3 +161,48 @@ test('на первый вопрос ответили, второй ещё от�
   await go(120_000);
   assert.equal(starts, 2);
 }));
+
+// Отложить руками: `bd update --status deferred --defer <срок>`, метаданные дела при этом не меняются.
+const defer = (root, until) => {
+  execFileSync('bd', ['-C', path.join(root, 'beads'), 'update', beadId('task:FIT-1'), '--status', 'deferred', '--defer', new Date(until).toISOString(), '--json'], { env: { ...process.env, DO_NOT_TRACK: '1' } });
+  forgetBeads();
+};
+
+for (const when of ['пока дело делают', 'пока вопрос ещё открыт']) {
+  test(`владелец отложил дело руками, ${when}: ответ на вопрос отсрочку не отменяет`, async () => tmp(async (root) => {
+    let clock = 1000;
+    const far = Date.UTC(2100, 0, 1);
+    const begun = [];
+    const runner = createRunner({
+      stateRoot: root, env: {}, loadCfg: () => ({ repo: 'r', projects: {}, telegram }), makeCtx: () => ({}), log: () => {}, signal: new AbortController().signal, now: () => clock,
+      say: async () => ({ message_id: 77, chat: { id: 555 } }),
+      handlers: { task: async (job, { ask, signal }) => {
+        await ask({ key: 'a', text: 'Берём?', options: ['да', 'нет'] });
+        begun.push(1);
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('стоп')), { once: true }));
+      } },
+    });
+    putJob(root, { key: 'task:FIT-1', kind: 'task', lane: 'long', project: 'p', title: 'FIT-1' }, { now: 1000 });
+    runner.kick('long');
+    await runner.idle();
+    if (when === 'пока вопрос ещё открыт') defer(root, far);
+    answerAsk(root, listAsks(root)[0].id, { option: 0 }, { now: clock });
+    clock = 60_000;
+    if (when === 'пока дело делают') {
+      await runner.sweep();
+      runner.kick('long');
+      await new Promise((r) => setTimeout(r, 5));
+      assert.equal(begun.length, 1);
+      defer(root, far);
+    }
+    clock = 120_000;
+    await runner.sweep();
+    runner.kick('long');
+    await new Promise((r) => setTimeout(r, 5));
+    const got = [begun.length, findJob(root, 'task:FIT-1', { now: clock }).next_at];
+    patchJob(root, 'task:FIT-1', { status: 'done' }, { now: clock }); // при провале теста дело ещё идёт: останавливаем
+    await runner.sweep();
+    await runner.idle();
+    assert.deepEqual(got, [when === 'пока дело делают' ? 1 : 0, far]);
+  }));
+}

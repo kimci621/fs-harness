@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { handleMention, mrRefs, sanitizeIntent } from '../src/mentions.js';
 import { projectByRepo } from '../src/config.js';
 import { autoJobs, findJob, putJob } from '../src/auto-queue.js';
+import { forgetBeads } from '../src/beads.js';
 import { createRunner } from '../src/auto-runner.js';
 import { answerAsk, listAsks } from '../src/asks.js';
 import { countFindings, draftJob, issueJob, reviewJob, splitSources } from '../src/auto-chat.js';
@@ -108,13 +109,13 @@ function bench(root, handler, { mr = {}, mmPost } = {}) {
   const projectDir = path.join(root, 'project');
   mkdirSync(projectDir, { recursive: true });
   const runner = createRunner({
-    stateRoot: root, env: {}, log: () => {}, signal: new AbortController().signal, now: () => clock,
+    stateRoot: root, env: {}, log: () => {}, signal: new AbortController().signal, now: () => clock, retryMs: 5,
     loadCfg: () => ({ repo: 'team/front', projectDir, jira: { projectKey: 'FIT' }, auto: { issue: { bug: 'Bug', task: 'Task', component: 'Frontend', set: ['Нужен контент=Нет'] } } }),
     makeCtx: () => ctx, say: async (_, text, buttons) => { said.push(text); return { message_id: said.length, chat: { id: 1 } }; },
     handlers: { review: handler, issue: handler, draft: handler },
   });
   const go = async (ms = 0) => { clock += ms; runner.kick('long'); runner.kick('chat'); await runner.idle(); };
-  return { said, posted, projectDir, go, clock: () => clock };
+  return { said, posted, projectDir, go, runner, clock: () => clock };
 }
 
 const FOUND = [{ file: 'a.vue', line: 4, severity: 'BLOCKER', body: 'Падает', sources: ['opus'] }, { file: 'b.vue', line: 9, severity: 'nit', body: 'Имя' }];
@@ -332,4 +333,55 @@ test('ревью: начатую публикацию остановка дел�
   assert.equal(findJob(root, review.key, { now: 1000 }).posted, job.rev);
   await assert.rejects(go(), /MR влит/);
   assert.equal(ran, 1);
+}));
+
+// База дел пропадает на время: ms - через сколько вернётся сама, без него возвращает тест.
+function outage(root, ms) {
+  const store = path.join(root, 'beads', '.beads');
+  const back = () => { renameSync(`${store}-off`, store); forgetBeads(); };
+  renameSync(store, `${store}-off`);
+  forgetBeads();
+  if (ms) setTimeout(back, ms);
+  return back;
+}
+
+test('база моргнула сразу после публикации ревью: второй раз в MR не пишем', async () => tmp(async (root) => {
+  let published = 0;
+  const b = bench(root, (job, api) => reviewJob(job, { ...api, ask: async () => ({ answer: 'Отправить' }) }, {
+    run: async () => ({ judge: { summary: 'ок', findings: FOUND } }),
+    exec: async () => { published += 1; outage(root, 30); },
+  }));
+  putJob(root, review, { now: 1000 });
+  await b.go();
+  await b.go(3600_000);
+  assert.deepEqual([published, b.posted.length, findJob(root, review.key, { now: b.clock() }).status], [1, 1, 'done']);
+}));
+
+test('база моргнула сразу после создания задачи: вторую не заводим', async () => tmp(async (root) => {
+  let made = 0;
+  const b = bench(root, (job, api) => issueJob(job, api, {
+    agent: async () => ({ response: '{"type":"task","summary":"Кнопка","description":"Сделать"}' }),
+    jira: async () => { made += 1; outage(root, 30); return { key: `FIT-${made}`, url: `https://jira/FIT-${made}` }; },
+  }));
+  putJob(root, { key: 'issue:p1', kind: 'issue', lane: 'chat', project: 'front', title: 'Задача', chat }, { now: 1000 });
+  await b.go();
+  await b.go(3600_000);
+  assert.deepEqual([made, b.posted.length, findJob(root, 'issue:p1', { now: b.clock() }).result.issue], [1, 1, 'FIT-1']);
+}));
+
+test('ответ Jira потерялся, и сбой записать не удалось: созданную задачу всё равно ищем', async () => tmp(async (root) => {
+  let made = 0;
+  let back;
+  const b = bench(root, (job, api) => issueJob(job, { ...api, ctx: { ...api.ctx, jira: () => ({
+    searchJql: async () => ({ issues: [{ key: 'FIT-9', fields: { summary: 'Кнопка', description: { text: 'https://mm.example/team/pl/p1' } } }] }),
+  }) } }, {
+    agent: async () => ({ response: '{"type":"task","summary":"Кнопка","description":"Сделать"}' }),
+    jira: async () => { made += 1; back = outage(root); throw new Error('socket hang up'); },
+  }));
+  putJob(root, { key: 'issue:p1', kind: 'issue', lane: 'chat', project: 'front', title: 'Задача', chat }, { now: 1000 });
+  await b.go();
+  back();
+  await b.runner.sweep();
+  await b.go();
+  assert.deepEqual([made, findJob(root, 'issue:p1', { now: b.clock() }).result?.issue], [1, 'FIT-9']);
 }));

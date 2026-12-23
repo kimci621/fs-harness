@@ -279,3 +279,48 @@ test('не удалась только суточная уборка базы: �
   assert.deepEqual(said, []);
   assert.equal(lines.filter((l) => /EISDIR/.test(l)).length, 1, lines.join('\n'));
 });
+
+for (const back of ['до остановки', 'после остановки']) {
+  test(`итог дела не записался, и режим остановили (база ожила ${back}): следующий запуск дело не повторяет`, async () => {
+    putJob(root, job(), { now: 0 });
+    const store = path.join(root, 'beads', '.beads');
+    const alive = () => { renameSync(`${store}-off`, store); forgetBeads(); };
+    const { ac, runner, finish, settle } = rig();
+    runner.kick('mr');
+    renameSync(store, `${store}-off`);
+    forgetBeads();
+    finish({ result: { mr: 'done' } });
+    await settle();
+    if (back === 'до остановки') alive();
+    ac.abort();
+    await runner.idle();
+    if (back === 'после остановки') alive();
+    const next = rig();
+    next.runner.kick('mr');
+    await next.settle();
+    assert.deepEqual([next.started.length, state().status, state().result], [0, 'done', { mr: 'done' }]);
+  });
+}
+
+test('пока итог ждал записи, по делу пришло новое событие: дело берётся ещё раз', async () => {
+  putJob(root, job(), { now: 0 });
+  const store = path.join(root, 'beads', '.beads');
+  const { ac, runner, finish, settle } = rig();
+  runner.kick('mr');
+  renameSync(store, `${store}-off`);
+  forgetBeads();
+  finish();
+  await settle();
+  ac.abort();
+  await runner.idle();
+  renameSync(`${store}-off`, store);
+  forgetBeads();
+  putJob(root, job({ print: 'b' }), { now: 0 });
+  const next = rig();
+  next.runner.kick('mr');
+  await next.settle();
+  assert.equal(next.started.length, 1);
+  next.finish();
+  await next.runner.idle();
+  assert.equal(state().status, 'done');
+});

@@ -23,7 +23,7 @@ import {
 } from '../tgbot.js';
 import { cmdResolveAll } from './resolve-all.js';
 import { answerAsk, askByMessage, readAsk } from '../asks.js';
-import { patchJob } from '../auto-queue.js';
+import { wakeJob } from '../auto-queue.js';
 import { runQaDeploy } from './qa-bot.js';
 import { listLocks, lockKey } from '../locks.js';
 import { cmdMRS, anyFilter } from './mrs.js';
@@ -224,7 +224,7 @@ async function runAskAnswer(p, { t, log, sayTo, fetchImpl, stateRoot, now }) {
   // Дело ждало ответа: будим его сразу, а не на сроке вопроса. И на повторе: бот мог упасть, записав ответ, но не разбудив.
   const job = (ask ?? readAsk(stateRoot, id))?.job;
   try {
-    if (job) patchJob(stateRoot, job, { next_at: now() });
+    if (job) wakeJob(stateRoot, job, { now: now() });
   } catch (err) {
     log(`${stamp()} дело ${job} не разбудил, это сделает проверка раз в минуту: ${err.message}`);
   }

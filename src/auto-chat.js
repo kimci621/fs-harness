@@ -7,7 +7,7 @@ import { expandHome } from './config.js';
 import { CliError } from './errors.js';
 import { escapeHtml } from './tgbot.js';
 import { truncate } from './format.js';
-import { patchJob } from './auto-queue.js';
+import { recordStep } from './auto-queue.js';
 import { renderTemplate } from './prompts.js';
 import { quoteFromChat } from './actions/urgent-fix.js';
 import { reviewAction } from './actions/review.js';
@@ -85,7 +85,7 @@ const SEND = 'Отправить';
 
 // Чужой MR по просьбе из чата: посмотреть, спросить владельца, оставить треды, ответить автору.
 // Замечания уходят коллеге от имени владельца, поэтому без его «да» не публикуется ничего. Апрув - тоже за ним.
-export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask }, { skill = runSkill, exec = promisify(execFile), run = runActionCLI } = {}) {
+export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask, log, retryMs }, { skill = runSkill, exec = promisify(execFile), run = runActionCLI } = {}) {
   const mr = await ctx.g.getMR(ctx.repo, job.iid);
   const title = `!${job.iid} ${escapeHtml(mr.title)}`;
   if (mr.author?.username === (await ctx.g.me())?.username) {
@@ -101,7 +101,7 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask }, { ski
   if (job.reviewed !== job.rev) {
     await prepareReview(job, { cfg, ctx, signal, stateRoot, projectDir, dir }, { skill, run });
     readReview(dir);
-    patchJob(stateRoot, job.key, { reviewed: job.rev });
+    await recordStep(stateRoot, job, { reviewed: job.rev }, { signal, log, retryMs });
   }
   const { file, summary, findings } = readReview(dir);
   const count = countFindings(findings);
@@ -118,7 +118,7 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask }, { ski
       expandHome(POSTER), '--mr', String(job.iid), '--repo', projectDir, '--findings', file, '--summary', summary, ...(models ? ['--models', models] : []),
     ], { cwd: projectDir, timeout: 5 * 60_000 });
     // Треды уже в MR: если упадёт ответ в чат, повтор не должен написать общий комментарий второй раз.
-    patchJob(stateRoot, job.key, { posted: job.rev });
+    await recordStep(stateRoot, job, { posted: job.rev }, { signal, log, retryMs });
   }
   await sayInThread(ctx, job.chat, `${findings.length ? `Посмотрел, написал в MR: ${count}.` : 'Посмотрел, замечаний нет.'}\n${mr.web_url}`);
   return { text: `👀 Ревью ${title} отправил: ${count}. Апрув за тобой: ${mr.web_url}`, result: { review: mr.web_url, sent: true } };
@@ -162,7 +162,7 @@ export async function draftJob(job, { ctx, ask }) {
 export async function issueFromChat(job, { cfg, ctx }, { kind = null, related = '' } = {}, { agent = runQaAgent, jira = cmdJira } = {}) {
   const from = await link(ctx, job.chat);
   // Прошлый заход упал: Jira могла завести задачу, а ответ потерялся. Узнаём свою по ссылке на сообщение.
-  if (job.attempts) {
+  if (job.attempts || job.run?.again) {
     const { issues } = await ctx.jira().searchJql({
       jql: `project = "${cfg.jira.projectKey}" AND reporter = currentUser() AND created >= -30d ORDER BY created DESC`, fields: ['summary', 'description'], max: 100,
     });
@@ -193,13 +193,13 @@ export async function issueFromChat(job, { cfg, ctx }, { kind = null, related = 
 }
 
 // Просьба сделать что-то новое: задача в Jira и ссылка в тред. Делать её начнёт общий отбор задач.
-export async function issueJob(job, { cfg, ctx, stateRoot }, deps = {}) {
+export async function issueJob(job, { cfg, ctx, signal, stateRoot, log, retryMs }, deps = {}) {
   const url = await link(ctx, job.chat);
   let { issue } = job;
   if (!issue) {
     issue = await issueFromChat(job, { cfg, ctx }, {}, deps);
     // Задача уже есть: повтор после сбоя чата не должен завести вторую.
-    patchJob(stateRoot, job.key, { issue });
+    await recordStep(stateRoot, job, { issue }, { signal, log, retryMs });
   }
   await sayInThread(ctx, job.chat, `Завёл задачу: ${issue.summary}\n${issue.url}`);
   return { text: `📝 Завёл задачу по просьбе из чата: ${escapeHtml(issue.summary)}\n${issue.url}\n${url}`, result: { issue: issue.key } };
