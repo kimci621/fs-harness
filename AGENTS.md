@@ -18,9 +18,10 @@ src/ui.js               спиннер, live-таблица, waitJob (опрос
 src/format.js           иконки статусов, humanize, таблицы, строки MR
 src/commands/*.js       по файлу на команду: mrs, mr, jobs, run, deploy, commit, doctor, ask, agent-guide, mr-comments, mr-thread (mr reply/resolve), prompts, jira, task, growthbook, flow, init, mm, runs, retry, resume, publish, revise, bot, auto, worktrees, worker, resolve-all
 src/commands/resolve-all.js все мои открытые MR параллельно под локом MR: conflict в режиме sync → threads → реплика в тред задачи в MM
-src/worktrees.js        инвентаризация и gc временных worktree (orphan, run-done, task; упавший ран без локальной работы — через сутки, брошенный и тот, что уже не доиграть, — сразу); saveLocalWork — незапушенное перед удалением папки в left.bundle рана
+src/worktrees.js        инвентаризация и gc временных worktree (orphan, run-done, task; упавший ран без локальной работы — через сутки, брошенный, протухший и тот, что уже не доиграть, — сразу; orphan с незапушенной работой не удаляется); runHasCommit — знаком ли коммит идущему рану
+src/left-work.js        hasLocalWork — есть ли в копии незапушенное; saveLocalWork — оно же перед удалением папки в left.bundle рана
 src/dead-runs.js        sweepDeadRuns: ран, чей процесс умер, получает state abandoned
-src/tmp.js              временные файлы сессий: папка рана runs/<id>/tmp под короткой ссылкой /tmp/fsh-<id>, своя папка у сессии без рана; sweepTmp — уборка оставшегося
+src/tmp.js              временные файлы сессий: папка рана runs/<id>/tmp под короткой ссылкой /tmp/fsh-<id>, своя папка у сессии без рана; stopLeft — погасить процессы, забытые раном; sweepTmp — уборка оставшегося раз в минуту
 src/commands/worktrees.js команда fsh worktrees: список и очистка (gc)
 src/locks.js            файловые локи по ветке/MR (<repo>:<branch>|<repo>:mr<iid>) для сериализации; gcLocks убирает локи мёртвых pid (часовой цикл демона)
 src/worker.js           пул воркеров: параллельное исполнение заданий очереди (concurrency, attempts)
