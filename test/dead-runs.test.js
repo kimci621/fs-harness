@@ -179,6 +179,25 @@ test('ветку задачи и рабочий чекаут не удаляем
   assert.equal(listWorktrees({ root: r.trees, runsRoot: r.runs })[0].status, 'task');
 });
 
+test('в папке задачи работает человек на своей ветке: пока MR открыт, она остаётся', async () => {
+  const r = rig();
+  const run = r.add({ state: 'done', isolation: 'task-worktree' }, (dir) => git(['checkout', '-qb', 'feature/FIT-77'], dir));
+  const g = { listOpenMRs: async () => [{ iid: 7 }] };
+  assert.deepEqual(await r.gc({ now: Date.now() + 8 * DAY, g }), []);
+  assert.equal(existsSync(run.worktree), true);
+});
+
+test('агент оставил незакоммиченное на чужой ветке: в left.bundle оно есть, в самой ветке нет', async () => {
+  const r = rig();
+  git(['branch', '-f', 'feature/theirs', 'main']);
+  const run = r.add({ state: 'abandoned' }, (dir) => { git(['checkout', '-q', 'feature/theirs'], dir); writeFileSync(path.join(dir, 'debug.log'), 'мусор'); });
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  assert.equal(git(['rev-parse', 'feature/theirs']), git(['rev-parse', 'main']));
+  git(['fetch', run.bundle, 'HEAD']);
+  assert.equal(git(['show', 'FETCH_HEAD:debug.log']), 'мусор');
+});
+
 test('ротация журнала не выбрасывает свежую незапушенную работу', () => {
   const r = rig();
   const kept = r.add({ created_at: iso(Date.now() - 2 * DAY) });

@@ -76,13 +76,13 @@ export function listWorktrees({
     const git = makeGit(item.dir);
     const runInfo = runsByWorktree.get(item.dir);
     const meta = runInfo?.meta;
-    // Ветку рана знает журнал: агент мог перейти в копии на другую, и та не наша.
-    let branch = meta?.branch ?? null;
-    if (!branch) {
-      try {
-        branch = git(['branch', '--show-current'], item.dir, { allowFail: true }).trim() || null;
-      } catch {}
-    }
+    let branch = null;
+    try {
+      branch = git(['branch', '--show-current'], item.dir, { allowFail: true }).trim() || null;
+    } catch {}
+    // Агент мог перейти в своей копии на другую ветку, ветку рана знает журнал. В папке задачи
+    // после рана работает человек, там верим тому, что сейчас открыто.
+    if (meta?.branch && (!branch || meta.isolation !== 'task-worktree')) branch = meta.branch;
     if (!branch) branch = `fs-harness/${item.name}`;
 
     // Классификация статуса:

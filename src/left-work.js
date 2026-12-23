@@ -29,6 +29,8 @@ export function saveLocalWork(run, dir, branch = null) {
   if (uncommitted(git, dir)) {
     // Коммит только ради bundle, его никто не пушит: хуки и подпись не нужны.
     const quiet = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=fsh', '-c', 'user.email=fsh@localhost'];
+    // Отцепляем HEAD на месте: агент мог перейти на чужую ветку, служебному коммиту там не место.
+    git(['update-ref', '--no-deref', 'HEAD', 'HEAD']);
     git(['add', '-A']);
     git([...quiet, 'commit', '--allow-empty', '-m', 'fsh: незакоммиченное из брошенной рабочей копии']);
   }
