@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { runSkill } from './skill-run.js';
 import { gitInTurn, sh } from './checks.js';
+import { opencodeOff as whyNoOpencode } from './cross-review.js';
 import { CliError } from './errors.js';
 import { authHint } from './workspace.js';
 
@@ -57,13 +58,28 @@ export async function pushInTurn(ws, branch, { signal, timeoutMs } = {}) {
   throw new CliError(`git ${args.join(' ')} не удался: ${detail}${authHint(args, detail)}`, 1, 'git_failed');
 }
 
+// Напоминание личного скилла my-review. Решение владельца (2026-12-23): opencode недоступен - кросс-ревью
+// не делаем, значит и напоминание о нём push не держит. Остальные хуки и pre-push проекта действуют.
+const MY_REVIEW = /\/my-review\//;
+
 // Что не пускает push. plan: { branch, fresh, commands, files } - см. gates у действий.
-export async function redGates(ws, plan, { home, signal } = {}) {
+export async function redGates(ws, plan, { home, signal, say = () => {}, opencodeOff = whyNoOpencode } = {}) {
   const red = (plan.files ?? []).filter((f) => !existsSync(f.path)).map((f) => `Нет файла ${f.path}. ${f.what}`);
   const hooks = plan.fresh ? bashHooks(ws.dir, home) : [];
+  let off; // спрашиваем opencode один раз и только если напоминание сработало
   for (const command of plan.commands ?? []) {
     const said = await Promise.all(hooks.map((h) => hookSays(h, command, ws.dir, signal)));
-    red.push(...said.filter(Boolean).map((why) => `Команда \`${command}\` не разрешена:\n${why}`));
+    for (const [i, why] of said.entries()) {
+      if (!why) continue;
+      if (MY_REVIEW.test(hooks[i].command)) {
+        if (off === undefined) {
+          off = await opencodeOff({ signal });
+          if (off) say(`⚠ my-review перед push пропускаю: ${off}`);
+        }
+        if (off) continue;
+      }
+      red.push(`Команда \`${command}\` не разрешена:\n${why}`);
+    }
   }
   if (red.length) return red;
   if (plan.fresh) return [await prePush(ws, plan.branch, signal)].filter(Boolean);

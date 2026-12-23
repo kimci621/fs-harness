@@ -547,7 +547,7 @@ export function runAction(spec, ctx, input, opts = {}) {
     if (!plan) return verdict;
     for (let round = 1; ; round++) {
       x.phase('gates', 'start');
-      const red = await redGates(ws, plan, { home: opts.home, signal: ac.signal });
+      const red = await redGates(ws, plan, { home: opts.home, signal: ac.signal, say: x.say });
       if (!red.length) break;
       saveArtifact(runDir, `gates-${round}.txt`, red.join('\n\n'));
       if (round > GATE_ROUNDS) {

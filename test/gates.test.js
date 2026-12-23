@@ -240,3 +240,32 @@ test('конфликт: решение агента проходит прове�
     if (CLAUDECODE !== undefined) process.env.CLAUDECODE = CLAUDECODE;
   }
 });
+
+test('opencode недоступен: напоминание my-review push не держит, остальные хуки держат', async () => {
+  const ws = await work('no-opencode');
+  const deny = (why) => `echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"${why}"}}'`;
+  put(home, '.claude/skills/my-review/push_reminder.sh', `${deny('первый пуш, запусти my-review')}\n`);
+  const reminder = `sh ${path.join(home, '.claude/skills/my-review/push_reminder.sh')}`;
+  const plan = { branch: 'feature/new', fresh: true, commands: ['git push origin HEAD:feature/new', 'glab mr create'] };
+  put(project, '.git/marks/' + ws.branch.replaceAll('/', '_'), '');
+  const asked = [];
+  const said = [];
+  const gate = (off) => redGates(ws, plan, { home, say: (t) => said.push(t), opencodeOff: async () => { asked.push(off); return off; } });
+
+  settings([['Bash', reminder]]);
+  assert.match((await gate(null)).join(), /первый пуш/, 'opencode жив: ревью нужно');
+  assert.deepEqual(asked.splice(0), [null], 'спрашиваем один раз на обе команды');
+  assert.deepEqual(await gate('opencode недоступен: лимит'), []);
+  assert.deepEqual(said, ['⚠ my-review перед push пропускаю: opencode недоступен: лимит']);
+
+  settings([['Bash', reminder], ['Bash', deny('нет отклонений в описании')]]);
+  const red = (await gate('opencode недоступен: лимит')).join();
+  assert.match(red, /нет отклонений/);
+  assert.doesNotMatch(red, /первый пуш/);
+
+  asked.length = 0;
+  settings([]);
+  await gate(null);
+  assert.deepEqual(asked, [], 'напоминание молчит - opencode не трогаем');
+  ws.cleanup(false);
+});

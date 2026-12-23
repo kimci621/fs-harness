@@ -45,7 +45,7 @@ src/commands/up.js      fsh up: bot, watch --daemon, qa-bot дочерними �
 src/mentions.js         слушатель упоминаний: сбор постов (mention_count + личка + свои треды), состояние в ~/.local/state/fs-harness/mentions.json (атомарная запись), классификатор поста в жёсткую схему (sanitizeIntent), ветки ответа (question/deploy/urgent-fix/fyi)
 src/commands/mentions.js fsh mentions: выключатель mentions.enabled (обходится только FS_HARNESS_AUTO от up --auto), цикл, белый список логинов в id, водораздел since, суточный лимит фиксов, пауза на мёртвом токене MM, алерты и дневной дайджест в Telegram
 src/digest.js           сборка текста дневного дайджеста из mentions.json и итога очереди (auto-digest.js): чистая функция, ни файлов, ни сети
-src/cross-review.js     мягкий шаг my-review перед пушем целиком (crossReviewStep): порог по своим коммитам рана (ownDiffStat) или по готовому диффу решения (diffStat, так считает conflict), claude -p /my-review, коммит правок скилла по отпечатку грязного worktree, причина пропуска вместо падения. Зовут его urgent-fix всегда, threads и conflict - только при opts.crossReview (автономный режим)
+src/cross-review.js     мягкий шаг my-review перед пушем целиком (crossReviewStep): порог по своим коммитам рана (ownDiffStat) или по готовому диффу решения (diffStat, так считает conflict), проба opencode (reviewIfOpencode: не отвечает - шаг пропущен), claude -p /my-review, коммит правок скилла по отпечатку грязного worktree, причина пропуска вместо падения. Зовут его urgent-fix всегда, threads и conflict - только при opts.crossReview (автономный режим)
 src/auto-queue.js       дела автономного режима на диске (auto-queue/): полосы LANES и их ширина WIDTH (mr - до пяти разом), паузы между попытками, отметка сделанного по отпечатку print
 src/auto-runner.js      разбор очереди внутри watch --daemon --auto-resolve: в полосе разом не больше WIDTH дел и не больше одного на MR, лимит и ожидание не считаются попыткой, api.ask - вопрос владельцу
 src/auto-jobs.js        дело mr: resolve-all одного MR, сбой одной ошибкой для очереди
@@ -58,7 +58,7 @@ src/auto-digest.js      работа очереди для дайджеста
 src/epics.js            fsh epic (epics.json) и дело epic: мерж одобренных MR в ветку эпика, закрытие вошедших в сборку
 src/asks.js             вопросы владельцу (asks/): файл на вопрос, кнопки в Telegram, срок и вариант по умолчанию
 src/commands/question.js fsh question: спросить владельца и дождаться ответа
-src/gates.js            проверки владельца перед push: хуки PreToolUse и pre-push репозитория; отказ чинит сессия Claude, отметок о ревью fsh не ставит
+src/gates.js            проверки владельца перед push: хуки PreToolUse и pre-push репозитория; отказ чинит сессия Claude, отметок о ревью fsh не ставит; напоминание my-review без opencode пропускается
 src/limits.js           лимит провайдера: узнать по тексту, разобрать срок сброса, помнить между процессами
 src/skill-run.js        скилл владельца через claude -p, JSON из последней реплики
 src/alive.js            отметки процессов fsh up (alive/) и fsh up status

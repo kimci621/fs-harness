@@ -2,8 +2,9 @@
 // Решение владельца (2026-12-21): падение шага пуш не блокирует — наружу уходит {ok:false, skipped}.
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { gitInTurn } from './checks.js';
 import { CliError } from './errors.js';
 
@@ -62,12 +63,12 @@ export function ownDiffStat(git, { base, head = 'HEAD', cwd } = {}) {
 }
 
 // execImpl инжектируется: сюда может прилететь что угодно, включая не-Error.
-export function skipReason(err) {
+export function skipReason(err, bin = 'claude') {
   if (!err || typeof err !== 'object') return String(err ?? '').trim() || 'неизвестная ошибка запуска';
   // Обрыв проверяем до killed: abort тоже ставит killed, и иначе остановка демона звалась бы таймаутом.
   if (err.name === 'AbortError' || err.code === 'ABORT_ERR') return 'остановка демона';
   if (err.killed || err.signal === 'SIGTERM') return 'таймаут';
-  if (err.code === 'ENOENT') return 'нет claude в PATH';
+  if (err.code === 'ENOENT') return `нет ${bin} в PATH`;
   // message у execFile — это «Command failed: claude -p /my-review», причина лежит в stderr.
   const detail = String(err.stderr ?? '').trim() || String(err.message ?? '').trim();
   const exit = typeof err.code === 'number' ? ` (код выхода ${err.code})` : '';
@@ -92,6 +93,23 @@ export async function runCrossReview({ cwd, timeoutMs = CROSS_REVIEW_TIMEOUT_MS,
   } catch (err) {
     return { ok: false, skipped: skipReason(err) };
   }
+}
+
+// Панель ревьюеров скилла живёт на моделях opencode. Без них он висит до таймаута, поэтому сначала
+// короткий вопрос одной из этих моделей. Решение владельца (2026-12-23): нет ответа - ревью пропускаем.
+const PROBE = ['run', '--archived', '--agent', 'plan', '-m', 'opencode-go/deepseek-v4.1-flash#high', 'Ответь одним словом: OK'];
+export async function opencodeOff({ execImpl = execFileAsync, signal } = {}) {
+  try {
+    await execImpl('opencode', PROBE, { cwd: tmpdir(), timeout: 60_000, signal });
+    return null;
+  } catch (err) {
+    return `opencode недоступен: ${stripVTControlCharacters(skipReason(err, 'opencode')).trim().split('\n').at(-1)}`;
+  }
+}
+
+export async function reviewIfOpencode({ cwd, execImpl, signal } = {}) {
+  const skipped = await opencodeOff({ execImpl, signal });
+  return skipped ? { ok: false, skipped } : runCrossReview({ cwd, execImpl, signal });
 }
 
 // Пути, которые изменил кросс-ревью, из `git status --porcelain -z`. Именно пути, а не
@@ -132,7 +150,7 @@ export function dirtyFingerprint(git, dir) {
 // в факты, в тред и в вердикт судьи.
 // statOf — чем мерить свою работу рана. Дефолт (journal своих коммитов) верен для threads и
 // urgent-fix; conflict передаёт свой: его решение живёт внутри мерж-коммита.
-export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview, statOf, signal }) {
+export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode, statOf, signal }) {
   let stat;
   try {
     stat = statOf ? statOf() : ownDiffStat(ws.git, { base: ws.base, cwd: ws.dir });
