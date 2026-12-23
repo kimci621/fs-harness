@@ -52,3 +52,28 @@ test('mergePurity: правка сверх мержа — не pure, дифф л
   assert.equal(res.pure, false);
   assert.match(res.extra, /сверх мержа/);
 });
+
+test('mergePurity: MR поверх MR - пока шёл ран, нижний влили в target, чистый мерж остаётся чистым', () => {
+  // Общих предков становится два, и git первым называет более свежий: проверяем оба порядка.
+  for (const newer of ['lower', 'target']) {
+    const at = (when, file) => {
+      process.env.GIT_COMMITTER_DATE = `${when} +0000`;
+      commit(file, `${file}\n`, file);
+      delete process.env.GIT_COMMITTER_DATE;
+    };
+    const [t, lower, upper] = ['target', 'lower', 'upper'].map((b) => `${b}-${newer}`);
+    sh('switch', '-q', '-c', lower, 'target');
+    at(newer === 'lower' ? 2000000000 : 1900000000, `${lower}.txt`);
+    sh('switch', '-q', '-c', t, 'target');
+    at(newer === 'lower' ? 1900000000 : 2000000000, `${t}.txt`);
+    sh('switch', '-q', '-c', upper, lower);
+    commit(`${upper}.txt`, 'верхний\n', 'верхний MR');
+    const source = sh('rev-parse', 'HEAD');
+    sh('merge', '-q', '--no-edit', t);
+    sh('switch', '-q', t);
+    sh('merge', '-q', '--no-ff', '--no-edit', lower);
+    sh('switch', '-q', upper);
+    assert.equal(sh('merge-base', '--all', 'HEAD', t).split('\n').length, 2);
+    assert.equal(mergePurity(git, dir, source, t).pure, true, `свежее ${newer}`);
+  }
+});

@@ -1,4 +1,4 @@
-import { failJob, finishJob, nextJob } from './auto-queue.js';
+import { failJob, finishJob, LANES, nextJob, subjectOf, WIDTH } from './auto-queue.js';
 import { askOwner } from './asks.js';
 import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
@@ -7,11 +7,11 @@ import { isPaused } from './pause.js';
 export const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
 export const hhmm = (ms) => new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
-// Разбор очереди автономного режима: полосы независимы, внутри полосы дела идут по одному.
+// Разбор очереди автономного режима: полосы независимы, внутри полосы разом идёт не больше WIDTH дел.
 // handlers: вид дела → async (job, api) → { text?, buttons? }; исключение - сбой дела.
 // api.ask - вопрос владельцу: вернёт ответ или отложит дело до ответа.
 export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined }) {
-  const lanes = new Map();
+  const lanes = new Map(LANES.map((lane) => [lane, new Map()])); // полоса → что в ней сейчас идёт
   // О паузе из-за лимита говорим один раз на срок, а не на каждое дело.
   const toldLimits = new Set();
 
@@ -32,8 +32,9 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       (text, buttons) => say(cfg, text, buttons),
       { now: now() },
     );
+    const busy = (iid) => [...lanes.values()].some((running) => running.has(subjectOf({ project: job.project, iid })));
     try {
-      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal, stateRoot, now, log, ask })) ?? {};
+      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal, stateRoot, now, log, ask, busy })) ?? {};
       // Вернулось без ошибки - сделано, даже если демон уже останавливают: повтор написал бы людям второй раз.
       finishJob(stateRoot, job, { now: now(), result: res.result ?? null });
       if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
@@ -57,19 +58,26 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     }
   }
 
-  async function runLane(lane) {
-    // Стоп-файл поднят - новое дело не берём, начатое доделываем.
-    for (let job; !signal.aborted && !isPaused(stateRoot) && (job = nextJob(stateRoot, lane, { now: now() }));) await runOne(job);
+  // Разбудить полосу: занять свободные места. Закончилось дело - на его место берётся следующее.
+  function kick(lane) {
+    const running = lanes.get(lane);
+    try {
+      // Стоп-файл поднят - новое дело не берём, начатое доделываем.
+      for (let job; running.size < (WIDTH[lane] ?? 1) && !signal.aborted && !isPaused(stateRoot) && (job = nextJob(stateRoot, lane, { now: now(), busy: running }));) {
+        const subject = subjectOf(job);
+        running.set(subject, runOne(job)
+          .finally(() => running.delete(subject))
+          .then(() => kick(lane), (err) => log(`очередь ${lane}: ${err.message}`)));
+      }
+    } catch (err) {
+      log(`очередь ${lane}: ${err.message}`);
+    }
   }
 
   return {
-    // Разбудить полосу. Уже работает - сама дойдёт до нового дела.
-    kick(lane) {
-      if (lanes.has(lane) || signal.aborted) return;
-      lanes.set(lane, runLane(lane)
-        .catch((err) => log(`очередь ${lane}: ${err.message}`))
-        .finally(() => lanes.delete(lane)));
+    kick,
+    async idle() {
+      for (let left; (left = [...lanes.values()].flatMap((running) => [...running.values()])).length;) await Promise.all(left);
     },
-    idle: () => Promise.all(lanes.values()),
   };
 }

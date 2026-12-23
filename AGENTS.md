@@ -46,8 +46,8 @@ src/mentions.js         слушатель упоминаний: сбор пос
 src/commands/mentions.js fsh mentions: выключатель mentions.enabled (обходится только FS_HARNESS_AUTO от up --auto), цикл, белый список логинов в id, водораздел since, суточный лимит фиксов, пауза на мёртвом токене MM, алерты и дневной дайджест в Telegram
 src/digest.js           сборка текста дневного дайджеста из mentions.json и итога очереди (auto-digest.js): чистая функция, ни файлов, ни сети
 src/cross-review.js     мягкий шаг my-review перед пушем целиком (crossReviewStep): порог по своим коммитам рана (ownDiffStat) или по готовому диффу решения (diffStat, так считает conflict), claude -p /my-review, коммит правок скилла по отпечатку грязного worktree, причина пропуска вместо падения. Зовут его urgent-fix всегда, threads и conflict - только при opts.crossReview (автономный режим)
-src/auto-queue.js       дела автономного режима на диске (auto-queue/): полосы LANES, паузы между попытками, отметка сделанного по отпечатку print
-src/auto-runner.js      разбор очереди внутри watch --daemon --auto-resolve: полоса - одно дело за раз, лимит и ожидание не считаются попыткой, api.ask - вопрос владельцу
+src/auto-queue.js       дела автономного режима на диске (auto-queue/): полосы LANES и их ширина WIDTH (mr - до пяти разом), паузы между попытками, отметка сделанного по отпечатку print
+src/auto-runner.js      разбор очереди внутри watch --daemon --auto-resolve: в полосе разом не больше WIDTH дел и не больше одного на MR, лимит и ожидание не считаются попыткой, api.ask - вопрос владельцу
 src/auto-jobs.js        дело mr: resolve-all одного MR, сбой одной ошибкой для очереди
 src/auto-mr.js          дела ci (ci-fix на новый красный пайплайн) и remind (реплика молчащему ревьюеру)
 src/auto-chat.js        дела review, issue, draft: чужой MR скиллом my-mr-review, задача в Jira из треда, ответ без источников
@@ -78,7 +78,7 @@ src/agent/journal.js    раны в ~/.local/state/fs-harness/runs/<id>/: meta.j
 src/judge/index.js      judge(): рубрика + профиль → вердикт, фолбэк, ремонтный round-trip
 src/judge/schema.js     zod-схема вердикта, VERDICT_SHAPE, extractJson
 src/judge/payload.js    что показывать судье в роли acceptance
-src/checks.js           коды выхода проверок проекта для судьи; упавшая проверка повторяется (флейк)
+src/checks.js           коды выхода проверок проекта для судьи; упавшая проверка повторяется (флейк). Раны зовут runChecksInTurn: отдельный процесс (checks-child.js) и общая очередь inTurn на тяжёлую работу; gitInTurn - то же для git с хуками проекта
 src/judge/providers/    cli (процесс claude), opencode (opencode run без инструментов, подписка Go) и openai (всё OpenAI-совместимое)
 src/prompts/judge/*.md  рубрики по ролям — файл на роль
 src/prompts/flows/*.md  сценарии работы для агента: протокол на файл, description во front-matter

@@ -236,3 +236,41 @@ test('precheck: dry-run ничего не перезапускает', async () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('прерванный ран - не попытка: запись снимается, после push остаётся', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fs-harness-cifix-'));
+  try {
+    const file = path.join(dir, 'attempts.json');
+    const started = (over = {}) => {
+      const x = {
+        ...fixture({ attemptsFile: file }),
+        ws: { dir, deps: { available: true }, git: (args) => (args[0] === 'ls-remote' ? 'новый\trefs/heads/feature/x' : '') },
+        pre: { attempts: { file, key: '42:lint', sha: 'sha1', max: 2, done: 0 }, pipeline: { id: 9 }, failed: [], ...over },
+        run: { id: 'r1' },
+      };
+      a.context(x);
+      return x;
+    };
+    writeAttempts(file, recordAttempt({}, '7:test', 'чужой'));
+    const first = started();
+    assert.equal(readAttempts(file)['42:lint'].attempts, 1);
+    a.interrupted(first);
+    assert.deepEqual(Object.keys(readAttempts(file)), ['7:test'], 'своя запись снята, чужая цела');
+
+    writeAttempts(file, recordAttempt(readAttempts(file), '42:lint', 'sha0'));
+    a.interrupted(started());
+    assert.deepEqual(readAttempts(file)['42:lint'].shas, ['sha0'], 'прошлая попытка осталась');
+
+    const sent = started();
+    sent.ctx.g.getMR = async () => { throw new Error('стоп после push'); };
+    await assert.rejects(() => a.publish({ ...sent, facts: { head_sha: 'новый' } }), /стоп после push/);
+    a.interrupted(sent);
+    assert.deepEqual(readAttempts(file)['42:lint'].shas, ['sha0', 'sha1'], 'починка ушла - попытка была');
+
+    a.interrupted({ pre: { attempts: { file, key: '42:lint' } } }); // прервали до агента
+    a.interrupted({});
+    assert.equal(readAttempts(file)['42:lint'].attempts, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

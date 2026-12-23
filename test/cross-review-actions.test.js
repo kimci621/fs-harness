@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { threadsAction } from '../src/actions/threads.js';
 import { conflictAction } from '../src/actions/conflict.js';
+import { urgentFixAction } from '../src/actions/urgent-fix.js';
 import { mmText } from '../src/commands/resolve-all.js';
 import { makeGit } from '../src/workspace.js';
 import { CliError } from '../src/errors.js';
@@ -436,4 +437,17 @@ test('conflict: непрогнанное кросс-ревью доезжает 
   assert.match(tg, /кросс-ревью не прогнано: таймаут/i);
   const clean = formatResolveAllTelegram({ mrs: [{ iid: 7, sync: { status: 'done' }, threads: { status: 'not_needed' }, mm: { status: 'not_needed' } }] }, 7);
   assert.doesNotMatch(clean, /кросс-ревью/i);
+});
+
+test('urgent-fix: остановка демона доходит до кросс-ревью', async () => {
+  const repo = repoWithCommit();
+  try {
+    const { signal } = new AbortController();
+    let got = null;
+    const x = conflictCtx(repo, { crossReview: true, signal, runCrossReview: async (o) => { got = o.signal; return { ok: true, output: '' }; } });
+    await urgentFixAction.action.verify({ ...x, pre: {}, signal });
+    assert.equal(got, signal);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
 });

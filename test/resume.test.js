@@ -226,3 +226,78 @@ test('resume: пока агент доигрывает, meta на диске у�
   assert.equal(during.state, 'running', 'gc видит живой ран, а не failed');
   assert.equal(during.pid, process.pid);
 });
+
+test('стоп во время судьи: ран отмечен прерванным, работа агента доигрывается, а не пишется заново', async () => {
+  const dir = mkdtempSync(path.join(root, 'stop-judge-'));
+  flakyClaude(dir);
+  writeFileSync(path.join(dir, 'was-here'), ''); // агент справляется с первого раза
+  const published = [];
+  const interrupted = [];
+  const s = spec(published);
+  s.action.interrupted = (x) => interrupted.push(x.run.id);
+  const ac = new AbortController();
+  const stopped = async () => ({
+    name: 'fake',
+    complete: () => new Promise((_, reject) => {
+      ac.signal.addEventListener('abort', () => reject(new Error('судья погашен')), { once: true });
+      ac.abort();
+    }),
+  });
+  const first = runAction(s, {}, {}, opts({ signal: ac.signal, makeProvider: stopped }));
+  await assert.rejects(() => first.result);
+  assert.equal(JSON.parse(readFileSync(path.join(runsDir, first.id, 'meta.json'), 'utf8')).error.code, 'canceled');
+  assert.deepEqual(interrupted, [first.id]);
+
+  const res = await runAction(s, {}, {}, opts({ resumeOf: first.id, makeProvider: fakeJudge('approve') })).result;
+  assert.equal(res.ok, true);
+  assert.deepEqual(published, ['push']);
+});
+
+test('interrupted: лимит - прерванный ран, отказ судьи - нет', async () => {
+  const dir = mkdtempSync(path.join(root, 'interrupted-'));
+  flakyClaude(dir);
+  writeFileSync(path.join(dir, 'was-here'), '');
+  const interrupted = [];
+  const s = spec([]);
+  s.action.interrupted = () => interrupted.push('да');
+  const rejected = runAction(s, {}, {}, opts({ makeProvider: fakeJudge('reject') }));
+  await assert.rejects(() => rejected.result, (e) => e.code === 'judge_rejected');
+  assert.deepEqual(interrupted, []);
+  s.action.verify = () => { throw new CliError('лимит', 1, 'agent_rate_limited'); };
+  await assert.rejects(() => runAction(s, {}, {}, opts({ makeProvider: fakeJudge('approve') })).result, (e) => e.code === 'agent_rate_limited');
+  assert.deepEqual(interrupted, ['да']);
+});
+
+test('ран виден живым с первой секунды: соседние раны не вытесняют его, пока он готовится', async () => {
+  const runs = path.join(root, 'runs-crowd');
+  flakyClaude(mkdtempSync(path.join(root, 'crowd-')));
+  const s = spec([]);
+  let alive = null;
+  s.action.context = ({ ws, run }) => {
+    for (let i = 0; i < 3; i++) createRun('other', { root: runs, keep: 1 });
+    alive = existsSync(run.dir);
+    return { where: ws.dir };
+  };
+  await runAction(s, {}, {}, opts({ runsDir: runs, makeProvider: fakeJudge('approve') })).result.catch(() => {});
+  assert.equal(alive, true);
+});
+
+test('Ctrl+C во время синхронного git push: ран прерван, а не провален', async () => {
+  const s = spec([]);
+  const ac = new AbortController();
+  const onSignal = () => ac.abort();
+  process.once('SIGHUP', onSignal);
+  flakyClaude(mkdtempSync(path.join(root, 'sync-push-')));
+  // Сигнал получают и git, и мы: git падает сразу, а наш обработчик ждёт своего оборота цикла.
+  s.action.context = () => {
+    execFileSync('sh', ['-c', `kill -HUP ${process.pid}`]);
+    throw new CliError('git push не удался', 1, 'git_failed');
+  };
+  try {
+    const run = runAction(s, {}, {}, opts({ signal: ac.signal }));
+    await assert.rejects(() => run.result);
+    assert.equal(JSON.parse(readFileSync(path.join(runsDir, run.id, 'meta.json'), 'utf8')).error.code, 'canceled');
+  } finally {
+    process.removeListener('SIGHUP', onSignal);
+  }
+});

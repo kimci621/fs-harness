@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { spawnAgent } from './agent/spawn.js';
+import { CliError } from './errors.js';
 import { GIT_MAX_BUFFER } from './workspace.js';
 
 // Коды выхода проверок проекта снимаем сами. Судья по рубрике не верит словам агента,
@@ -39,6 +42,65 @@ export function runChecks(commands, cwd, { say = () => {}, tailLines = 15, timeo
       tail: out.slice(-tailLines).join('\n'),
     };
   });
+}
+
+// MR разбираются параллельно, а машина одна: тесты и typecheck двух MR разом не влезают в память и время.
+// ponytail: очередь на процесс. Проверки, которые агент гоняет в своей сессии, в неё не попадают.
+let last = Promise.resolve();
+export function inTurn(work, signal) {
+  const mine = last.then(() => {
+    if (signal?.aborted) throw new CliError('остановка демона', 1, 'canceled');
+    return work();
+  });
+  last = mine.catch(() => {});
+  return mine;
+}
+
+// Команда со своей группой процессов: остановка демона и таймаут гасят её вместе со всем, что она запустила.
+// code null - не уложилась в timeoutMs.
+export async function sh(bin, args, { cwd, input = '', env = {}, timeoutMs, signal } = {}) {
+  const out = { stdout: [], stderr: [] };
+  const child = spawnAgent({ bin, args, cwd, input, env: { ...process.env, ...env }, signal });
+  child.events.on((e) => { if (e.t === 'log') out[e.stream].push(e.text); });
+  const timer = timeoutMs ? setTimeout(child.abort, timeoutMs) : null;
+  try {
+    const { code } = await child.result;
+    if (signal?.aborted) throw new CliError('остановка демона', 1, 'canceled');
+    return { code, stdout: out.stdout.join('\n'), stderr: out.stderr.join('\n') };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// git, который запускает хуки проекта: линт и typecheck идут минуты и делят очередь с проверками.
+const HOOKS_MS = 30 * 60_000;
+export async function gitInTurn(ws, args, { signal, env, timeoutMs = HOOKS_MS } = {}) {
+  const res = await inTurn(() => sh('git', args, { cwd: ws.dir, env, timeoutMs, signal }), signal);
+  if (res.code === null) throw new CliError(`git ${args.join(' ')} не уложился в ${Math.round(timeoutMs / 60_000)} мин и остановлен`, 1, 'git_failed');
+  return res;
+}
+
+// runChecks для ранов: в своей очереди и отдельным процессом, чтобы соседние MR не стояли.
+export function runChecksInTurn(commands, cwd, { say = () => {}, signal } = {}) {
+  return inTurn(async () => {
+    let checks = null;
+    const err = [];
+    const child = spawnAgent({
+      bin: process.execPath, args: [fileURLToPath(new URL('./checks-child.js', import.meta.url))],
+      cwd, env: process.env, signal, input: JSON.stringify({ commands, cwd }),
+    });
+    child.events.on((e) => {
+      if (e.t !== 'log') return;
+      if (e.stream === 'stderr') return void err.push(e.text);
+      const msg = JSON.parse(e.text);
+      if (msg.say) say(msg.say);
+      else checks = msg.checks;
+    });
+    const { code } = await child.result;
+    if (signal?.aborted) throw new CliError('остановка демона', 1, 'canceled');
+    if (!checks) throw new CliError(`Проверки не запустились (код ${code}): ${err.join('\n').slice(-300)}`, 1, 'checks_broken');
+    return checks;
+  }, signal);
 }
 
 // Отдельная строка вместо пустого списка: судья должен видеть разницу между

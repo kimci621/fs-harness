@@ -152,3 +152,29 @@ test('эпик: MR сборки закрыли или перенацелили �
     assert.deepEqual(g.log, [], JSON.stringify(now));
   }
 }));
+
+test('эпик: MR, который сейчас правит соседнее дело, не вливаем и не закрываем', async () => tmp(async (root) => {
+  await add(root, ['feature/FD-1', 'FD-2', 'FD-3']);
+  const own = mr(1, 'FD-1', { target_branch: 'dev' });
+  const inside = { 'feature/FD-1': ['s5'] };
+  const run = async (busy) => {
+    const g = gitlab({ open: [own, mr(2, 'FD-2'), mr(5, 'FD-5', { target_branch: 'dev' })], approved: [2], inside });
+    const res = await epicJob({ project: 'front', branch: 'feature/FD-1' }, { cfg, ctx: { g, repo: 'team/front' }, stateRoot: root, busy: (iid) => busy.includes(iid) });
+    return { log: g.log, text: res.text };
+  };
+  assert.deepEqual((await run([])).log, ['merge 2 s2', 'close 5', 'note 5']);
+  const { log, text } = await run([2, 5]);
+  assert.deepEqual(log, []);
+  assert.match(text, /!2 MR 2: сейчас правлю его сам/);
+}));
+
+test('эпик: пока соседнее дело правит саму ветку сборки, в неё не вливаем и ничего не закрываем', async () => tmp(async (root) => {
+  await add(root, ['feature/FD-1', 'FD-2']);
+  const g = gitlab({
+    open: [mr(1, 'FD-1', { target_branch: 'dev' }), mr(2, 'FD-2'), mr(5, 'FD-5', { target_branch: 'dev' })],
+    approved: [2], inside: { 'feature/FD-1': ['s5'] },
+  });
+  const res = await epicJob({ project: 'front', branch: 'feature/FD-1' }, { cfg, ctx: { g, repo: 'team/front' }, stateRoot: root, busy: (iid) => iid === 1 });
+  assert.deepEqual(g.log, []);
+  assert.match(res.text, /!2 MR 2: сейчас правлю ветку сборки \(!1\)/);
+}));

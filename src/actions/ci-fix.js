@@ -6,7 +6,7 @@ import { ensureMRPipeline, findJob, startJob } from '../pipeline.js';
 import { waitJob } from '../ui.js';
 import { jobJSON } from '../output.js';
 import { ACCEPTANCE_PATHSPECS, truncate } from '../judge/payload.js';
-import { runChecks, checksFact } from '../checks.js';
+import { checksFact, runChecksInTurn } from '../checks.js';
 import { WORKTREE_ROOT } from '../workspace.js';
 import { CliError } from '../errors.js';
 import { classify } from '../classify.js';
@@ -262,7 +262,10 @@ export const ciFixAction = {
         );
       }
       // Попытку засчитываем здесь: precheck зовётся и на --dry-run, а тут уже точно поехали.
-      writeAttempts(pre.attempts.file, recordAttempt(readAttempts(pre.attempts.file), pre.attempts.key, pre.attempts.sha));
+      const { file, key, sha } = pre.attempts;
+      const state = readAttempts(file);
+      pre.attempts.before = state[key] ?? null;
+      writeAttempts(file, recordAttempt(state, key, sha));
 
       say(`🌿 MR !${mr.iid}: ${mr.source_branch} → ${mr.target_branch}, пайплайн #${pre.pipeline.id}`);
       say(`   Упало джоб: ${pre.failed.length} (${pre.failed.map((j) => j.name).join(', ')})`);
@@ -288,6 +291,14 @@ export const ciFixAction = {
       };
     },
 
+    // Остановка и лимит - не попытка: иначе следующий запуск увидит «этот коммит уже чинили» и сдастся.
+    interrupted({ pre }) {
+      if (pre?.attempts?.before === undefined) return;
+      const { file, key, before } = pre.attempts;
+      const { [key]: _, ...rest } = readAttempts(file);
+      writeAttempts(file, before ? { ...rest, [key]: before } : rest);
+    },
+
     goal: ({ target: mr, pre }) =>
       `Починить упавшие джобы пайплайна #${pre.pipeline.id} в MR !${mr.iid} «${mr.title}» (ветка ${mr.source_branch}). ` +
       `Упали: ${pre.failed.map((j) => j.name).join(', ')}. ` +
@@ -297,13 +308,13 @@ export const ciFixAction = {
     judgeExtra: ({ pre }) =>
       ['Упавшие джобы и их логи (до фикса):', '', ...pre.failed.map((j) => truncate(jobBlock(j), 60))].join('\n'),
 
-    verify({ ws, pre, opts, say }) {
+    verify({ ws, pre, opts, say, signal }) {
       const { git, dir, base } = ws;
       const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));
       if (commitsAhead === 0) {
         throw new CliError(`Агент не создал коммитов в worktree (${dir}) — чинить пайплайн нечем. Проверь вручную: git -C ${dir} status.`, 1, 'agent_failed');
       }
-      return {
+      const facts = {
         commits_ahead: commitsAhead,
         deps_available: ws.deps.available,
         head_sha: git(['rev-parse', 'HEAD'], dir),
@@ -312,8 +323,9 @@ export const ciFixAction = {
         attempt: `${pre.attempts.done + 1} из ${pre.attempts.max}`,
         diff: git(['diff', `${base}..HEAD`, '--', ...ACCEPTANCE_PATHSPECS], dir),
         diff_title: 'Дифф фикса (base..HEAD)',
-        checks: checksFact(opts.cfg?.checks ?? [], ws.deps.available) ?? runChecks(opts.cfg.checks, dir, { say }),
       };
+      const checks = checksFact(opts.cfg?.checks ?? [], ws.deps.available) ?? runChecksInTurn(opts.cfg.checks, dir, { say, signal });
+      return Promise.resolve(checks).then((done) => ({ ...facts, checks: done }));
     },
 
     // Ветка уже в origin: перед push работает pre-push репозитория.
@@ -323,6 +335,7 @@ export const ciFixAction = {
       const { g, repo } = ctx;
       say(`⬆ Пушу фикс в ${mr.source_branch}…`);
       ws.git(['push', 'origin', `HEAD:${mr.source_branch}`], ws.dir);
+      delete pre.attempts.before; // починка ушла, попытка состоялась
       const remoteSha = ws.git(['ls-remote', 'origin', `refs/heads/${mr.source_branch}`]).split(/\s+/)[0] || '';
       if (remoteSha !== facts.head_sha) {
         throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');

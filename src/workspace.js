@@ -1,8 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { CliError } from './errors.js';
+
+const execFileAsync = promisify(execFile);
 
 // Дефолтный буфер execFileSync — мегабайт, а дифф ветки после мержа target легко больше:
 // на нём ран падал с ENOBUFS уже после работы агента.
@@ -73,16 +76,18 @@ export async function acquireWorkspace({
   }
   git(['worktree', 'add', '--detach', dir, base]);
   git(['checkout', '-b', branch], dir);
+  // Коммит, а не origin/<ветка>: эту ссылку двигает fetch любого соседнего рана.
+  const baseSha = git(['rev-parse', 'HEAD'], dir);
   const copied = rules ? copyRules(git, project, dir) : [];
 
-  const resolved = provideDeps(deps.strategy ?? 'clone', project, dir, onEvent);
+  const resolved = await provideDeps(deps.strategy ?? 'clone', project, dir, onEvent);
   if (copied.length) formatRules(dir, copied, onEvent);
 
   return workspace({
     dir,
     branch,
-    base,
-    baseSha: revSha(git, base, project),
+    base: baseSha,
+    baseSha,
     created: true,
     git,
     deps: { ...resolved, available: resolved.available && lockMatches(git, project, dir) },
@@ -214,15 +219,15 @@ function formatRules(dir, files, onEvent) {
 const DEPS = [['node_modules', 'package-lock.json'], ['vendor', 'composer.lock']];
 
 // node_modules и vendor в worktree. cp -Rc — APFS clonefile: секунды и ноль байт, при этом
-// полная изоляция (общий .cache не мешает параллельным ранам).
-function provideDeps(strategy, project, dir, onEvent) {
+// полная изоляция (общий .cache не мешает параллельным ранам). Асинхронно: соседние раны не ждут копию.
+async function provideDeps(strategy, project, dir, onEvent) {
   if (!DEPS_STRATEGIES.includes(strategy)) throw new CliError(`Неизвестная стратегия deps "${strategy}". Допустимо: ${DEPS_STRATEGIES.join(', ')}.`, 1, 'config_invalid');
   const have = DEPS.filter(([name, lock]) => existsSync(path.join(project, name)) && (name === 'node_modules' || existsSync(path.join(project, lock)))).map(([name]) => name);
   if (strategy === 'none') return { available: false, strategy, reason: 'strategy: none' };
   if (strategy !== 'install' && !have.length) return { available: false, strategy, reason: 'в основном чекауте нет node_modules' };
 
   try {
-    if (strategy === 'install') execFileSync('npm', ['ci', '--prefer-offline'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (strategy === 'install') await execFileAsync('npm', ['ci', '--prefer-offline'], { cwd: dir, maxBuffer: GIT_MAX_BUFFER });
     else {
       for (const name of have) {
         const [src, dest] = [path.join(project, name), path.join(dir, name)];
@@ -230,7 +235,7 @@ function provideDeps(strategy, project, dir, onEvent) {
         if (name === 'vendor' && existsSync(dest)) continue;
         // vendor ссылкой нельзя: автозагрузчик PHP ушёл бы по ней в код основного чекаута.
         if (strategy === 'link' && name !== 'vendor') symlinkSync(src, dest);
-        else execFileSync('cp', ['-Rc', src, dest], { stdio: ['ignore', 'pipe', 'pipe'] });
+        else await execFileAsync('cp', ['-Rc', src, dest]);
       }
     }
     return { available: true, strategy };

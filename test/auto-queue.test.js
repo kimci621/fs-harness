@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { putJob, nextJob, finishJob, failJob, findJob, autoJobs } from '../src/auto-queue.js';
 import { createRunner } from '../src/auto-runner.js';
+import { pause } from '../src/pause.js';
 import { cmdWatchDaemon } from '../src/commands/watch.js';
 import { snapshot, diffSnapshots, workPrint } from '../src/watch.js';
 
@@ -158,4 +159,72 @@ test('MR из главной ветки: ни событие, ни сверка 
   const { calls } = await daemon({ results: [], rows, events: [{ iid: 8, title: 'MR', branch: 'master', target: 'dev', threads: 1 }], clock });
   assert.deepEqual(calls.map((c) => c.only), [[7]]);
   assert.deepEqual(autoJobs(root, { now: 0 }).map((j) => j.iid), [7]);
+});
+
+// Разборщик с делами, которые заканчиваются по команде теста.
+const lanes = (signal = new AbortController().signal) => {
+  const open = new Map();
+  const order = [];
+  const hold = (j) => new Promise((resolve) => { order.push(j.key); open.set(j.key, () => { open.delete(j.key); resolve({}); }); });
+  const runner = createRunner({
+    stateRoot: root, env: {}, log: () => {}, signal, now: () => 0, loadCfg: () => ({ repo: 'o/f' }), makeCtx: () => ({}), say: async () => {},
+    handlers: { mr: hold, ci: hold, task: hold },
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  return { runner, open, order, close: async (key) => { open.get(key)(); await settle(); } };
+};
+const mrJobs = (...iids) => iids.forEach((iid) => putJob(root, job({ key: `mr:o/f!${iid}`, iid }), { now: 0 }));
+
+test('MR разбираются отдельно: до пяти разом, шестой берётся на освободившееся место', async () => {
+  mrJobs(1, 2, 3, 4, 5, 6, 7);
+  const { runner, open, order, close } = lanes();
+  runner.kick('mr');
+  assert.deepEqual([...open.keys()], [1, 2, 3, 4, 5].map((i) => `mr:o/f!${i}`));
+  runner.kick('mr');
+  assert.equal(open.size, 5, 'повторный толчок не добавляет шестого');
+  await close('mr:o/f!3');
+  assert.deepEqual([open.size, order.at(-1)], [5, 'mr:o/f!6']);
+  for (const key of ['mr:o/f!1', 'mr:o/f!2', 'mr:o/f!4', 'mr:o/f!5', 'mr:o/f!6', 'mr:o/f!7']) await close(key);
+  await runner.idle();
+  assert.equal(order.length, 7, 'каждый MR взяли один раз');
+});
+
+test('MR, который пришёл позже, занимает свободное место и не ждёт начатых', async () => {
+  mrJobs(1);
+  const { runner, open, close } = lanes();
+  runner.kick('mr');
+  mrJobs(2);
+  runner.kick('mr');
+  assert.deepEqual([...open.keys()], ['mr:o/f!1', 'mr:o/f!2']);
+  await close('mr:o/f!1');
+  await close('mr:o/f!2');
+  await runner.idle();
+});
+
+test('разбор и починка CI одного MR идут по очереди: ветка у них одна', async () => {
+  mrJobs(1, 2);
+  putJob(root, job({ key: 'ci:o/f!1', kind: 'ci', iid: 1 }), { now: 0 });
+  putJob(root, job({ key: 'ci:o/g!1', kind: 'ci', iid: 1, project: 'back' }), { now: 0 });
+  const { runner, open, close } = lanes();
+  runner.kick('mr');
+  assert.deepEqual([...open.keys()].sort(), ['ci:o/f!1', 'ci:o/g!1', 'mr:o/f!2'], 'тот же номер в другом проекте - другой MR');
+  await close('ci:o/f!1');
+  assert.ok(open.has('mr:o/f!1'), 'дождался своей очереди');
+  for (const key of [...open.keys()]) await close(key);
+  await runner.idle();
+});
+
+test('остальные полосы по-прежнему по одному делу, а стоп-файл не даёт занять свободное место', async () => {
+  for (const n of [1, 2]) putJob(root, { key: `task:${n}`, kind: 'task', lane: 'long', project: 'front', print: 'a' }, { now: 0 });
+  mrJobs(1, 2, 3, 4, 5, 6);
+  const { runner, open, close } = lanes();
+  runner.kick('long');
+  assert.deepEqual([...open.keys()], ['task:1']);
+  runner.kick('mr');
+  pause(root);
+  await close('mr:o/f!1');
+  await close('task:1');
+  assert.deepEqual([...open.keys()], [2, 3, 4, 5].map((i) => `mr:o/f!${i}`), 'начатое доделываем, новое не берём');
+  for (const key of [...open.keys()]) await close(key);
+  await runner.idle();
 });

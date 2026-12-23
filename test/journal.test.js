@@ -187,3 +187,19 @@ test('pruneRuns: прун по возрасту удаляет старые да
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('pruneRuns: живой ран не удаляем ни по числу, ни по возрасту, брошенный - удаляем', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fs-harness-prune-live-'));
+  try {
+    const add = (pid) => {
+      const run = createRun('threads', { root: dir, keep: 10 });
+      saveArtifact(run, 'meta.json', { id: run.id, action: 'threads', created_at: '2026-01-01T10:00:00.000Z', state: 'running', pid });
+      return run.id;
+    };
+    const [live, dead] = [add(process.pid), add(2 ** 30)];
+    assert.deepEqual(pruneRuns({ root: dir, keep: 0, olderThanDays: 1 }), [dead]);
+    assert.deepEqual(listRuns({ root: dir, limit: 10 }).map((r) => r.id), [live]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

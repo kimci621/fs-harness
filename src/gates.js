@@ -1,27 +1,16 @@
-import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { runSkill } from './skill-run.js';
+import { gitInTurn, sh } from './checks.js';
 import { CliError } from './errors.js';
+import { authHint } from './workspace.js';
 
 // Проверки владельца перед push: хуки PreToolUse из его настроек и pre-push репозитория. Push делает
 // программа, а не сессия Claude, поэтому сами эти хуки не сработали бы. Отметки о ревью здесь не ставим
 // никогда: их ставят прогнанные ревью.
 export const GATE_ROUNDS = 3;
 const GATE_MS = 120 * 60_000;
-
-function sh(bin, args, { cwd, input = '', env = {}, timeoutMs, signal }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd, env: { ...process.env, ...env }, timeout: timeoutMs, signal });
-    const out = { stdout: '', stderr: '' };
-    for (const s of ['stdout', 'stderr']) child[s].on('data', (d) => { out[s] += d; });
-    child.stdin.on('error', () => {}); // хук может не читать stdin
-    child.stdin.end(input);
-    child.on('error', reject);
-    child.on('close', (code) => resolve({ code, ...out }));
-  });
-}
 
 export function bashHooks(dir, home = homedir()) {
   return [path.join(home, '.claude'), path.join(dir, '.claude')]
@@ -51,11 +40,21 @@ async function hookSays(hook, command, cwd, signal) {
 async function prePush(ws, branch, signal) {
   const hook = path.resolve(ws.dir, ws.git(['rev-parse', '--git-path', 'hooks/pre-push'], ws.dir));
   if (!existsSync(hook)) return null;
-  const { code, stdout, stderr } = await sh('git', ['push', '--dry-run', 'origin', `HEAD:refs/heads/${branch}`], { cwd: ws.dir, signal, env: { CLAUDECODE: '1' } });
+  const args = ['push', '--dry-run', 'origin', `HEAD:refs/heads/${branch}`];
+  const { code, stdout, stderr } = await gitInTurn(ws, args, { signal, env: { CLAUDECODE: '1' } });
   if (code === 0) return null;
   const text = `${stdout}\n${stderr}`.trim();
   if (/\[(remote )?rejected\]|^fatal:/m.test(text)) throw new CliError(`Пробный push в ${branch} не прошёл: ${text.slice(-500)}`, 1, 'git_failed');
   return text.slice(-6000);
+}
+
+// Настоящий push с живым pre-push проекта: он идёт минуты, поэтому не через синхронный ws.git.
+export async function pushInTurn(ws, branch, { signal, timeoutMs } = {}) {
+  const args = ['push', 'origin', `HEAD:${branch}`];
+  const { code, stdout, stderr } = await gitInTurn(ws, args, { signal, timeoutMs });
+  if (code === 0) return;
+  const detail = (stderr || stdout).trim();
+  throw new CliError(`git ${args.join(' ')} не удался: ${detail}${authHint(args, detail)}`, 1, 'git_failed');
 }
 
 // Что не пускает push. plan: { branch, fresh, commands, files } - см. gates у действий.
@@ -95,6 +94,7 @@ ${red.map((r, i) => `${i + 1}. ${r}`).join('\n\n')}
 - Каждую находку проверь по коду. Подтверждённые critical и high почини и закоммить в этой ветке, остальное честно перечисли там, где этого требует описание MR.
 - Ревью, которое смотрит на текущий коммит, прогони последним, после всех правок.
 - Не пушь, не создавай и не меняй MR, ничего не пиши в Jira, GitLab и чат. Разрешена только загрузка скриншотов, если её требует проверка.
+- Рядом могут идти такие же сессии по другим MR. Dev-сервер подними свой, на свободном порту, и открывай только его адрес. Чужие процессы не трогай.
 - Останови за собой всё, что запустил: dev-сервер, браузер, контейнеры.
 
 Если проверку честно пройти нельзя, не обходи её: ответь, что именно мешает.`;

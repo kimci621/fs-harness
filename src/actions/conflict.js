@@ -6,10 +6,11 @@ import { ensureMRPipeline, findJob, startJob } from '../pipeline.js';
 import { waitJob } from '../ui.js';
 import { jobJSON } from '../output.js';
 import { ACCEPTANCE_PATHSPECS } from '../judge/payload.js';
-import { runChecks, checksFact } from '../checks.js';
+import { checksFact, runChecksInTurn } from '../checks.js';
 import { makeGit, WORKTREE_ROOT, GIT_MAX_BUFFER } from '../workspace.js';
 import { CliError } from '../errors.js';
-import { crossReviewStep, diffStat, runCrossReview } from '../cross-review.js';
+import { crossReviewStep, diffStat } from '../cross-review.js';
+import { pushInTurn } from '../gates.js';
 
 // Что показать судье: дифф решения, а не мержа. base..HEAD на мерж-коммите — это все
 // коммиты target (живой случай: 188 коммитов, 13 тысяч строк), решение в них тонет и
@@ -72,7 +73,11 @@ export const behindCount = (git, source, target) => Number(git(['rev-list', '--c
 
 // Чистый merge: HEAD — мерж-коммит source+target, и его дерево совпадает с автомержем git.
 // Тогда судить нечего: правок сверх мержа нет. Иначе отдаём дифф «лишнего» против автомержа.
-export function mergePurity(git, dir, source, target) {
+export function mergePurity(git, dir, source, targetRef) {
+  // Тот target, который влит в HEAD: сама ссылка могла уехать вперёд, пока шёл ран.
+  // Предков бывает два (нижний MR стопки влили в target): влитый - тот, которого не было в source.
+  const bases = git(['merge-base', '--all', 'HEAD', targetRef], dir).split('\n');
+  const target = bases.find((b) => git(['rev-list', '--count', `${source}..${b}`], dir) !== '0') ?? bases[0];
   const [p1, p2] = git(['rev-list', '--parents', '-n', '1', 'HEAD'], dir).split(' ').slice(1);
   const auto = git(['merge-tree', '--write-tree', target, source], dir, { allowFail: true }).split('\n')[0];
   const head = git(['rev-parse', 'HEAD^{tree}'], dir);
@@ -236,7 +241,7 @@ export const conflictAction = {
       'Функциональность обеих сторон должна остаться рабочей, приоритет веток равный.',
 
     // Механические факты после агента. Ни одного «по словам агента».
-    async verify({ ws, pre, opts, say }) {
+    async verify({ ws, pre, opts, say, signal }) {
       const { git, dir, base } = ws;
       // Незавершённый мерж — не результат: коммита нет, а конфликтники висят в индексе.
       // Без этой проверки ран «успешно» пушит несуществующее решение (живой случай из e2e-теста).
@@ -256,7 +261,7 @@ export const conflictAction = {
       // решения — её порог не пропускает, и это правильно: своего кода в ней нет.
       if (opts.crossReview && !pre.crossReview) {
         pre.crossReview = await crossReviewStep({
-          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview ?? runCrossReview, statOf: () => diffStat(scope.diff), signal: opts.signal,
+          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, statOf: () => diffStat(scope.diff), signal: opts.signal,
         });
         // Скилл мог дописать коммит — дифф решения и список файлов снимаем заново.
         scope = resolutionScope(git, dir, base, pre.conflictFiles);
@@ -279,7 +284,7 @@ export const conflictAction = {
           .map((l) => l.replace(/^HEAD:/, '')),
         diff: purity && !purity.pure ? purity.extra : scope.diff,
         diff_title: purity && !purity.pure ? 'правки сверх автомержа git' : scope.title,
-        checks: checksFact(opts.cfg?.checks ?? [], ws.deps.available) ?? runChecks(opts.cfg.checks, dir, { say }),
+        checks: checksFact(opts.cfg?.checks ?? [], ws.deps.available) ?? await runChecksInTurn(opts.cfg.checks, dir, { say, signal }),
       };
     },
 
@@ -287,10 +292,10 @@ export const conflictAction = {
     gates: ({ target: mr, mechanical }) => (mechanical ? null : { branch: mr.source_branch, about: `MR: ${mr.web_url}, цель ${mr.target_branch}.` }),
 
     // Единственное место, где происходит push. Зовётся только после approve.
-    async publish({ ctx, opts, target: mr, ws, facts, say }) {
+    async publish({ ctx, opts, target: mr, ws, facts, say, signal }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу в ${mr.source_branch}…`);
-      ws.git(['push', 'origin', `HEAD:${mr.source_branch}`], ws.dir);
+      await pushInTurn(ws, mr.source_branch, { signal });
       const remoteSha = ws.git(['ls-remote', 'origin', `refs/heads/${mr.source_branch}`]).split(/\s+/)[0] || '';
       if (remoteSha !== facts.head_sha) {
         throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');

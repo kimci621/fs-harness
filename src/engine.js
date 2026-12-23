@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { setImmediate as turn } from 'node:timers/promises';
 import { createEventStream } from './agent/events.js';
 import { parseClaudeLine, parseAgyLine, parseOpencodeLine } from './agent/stream.js';
 import { createRun, saveArtifact, readRun, appendEvent, patchRunMeta, runIsActive, MAX_ARCHIVES } from './agent/journal.js';
@@ -30,6 +31,9 @@ export const JUDGE_GATES = ['pre-push', 'advisory', 'none'];
 
 // Ран прервался снаружи, а не провалил приёмку: его можно продолжить в том же worktree.
 export const RESUMABLE = ['agent_failed', 'canceled', 'agent_rate_limited', 'agent_timeout', 'judge_rate_limited'];
+
+// Не дали доработать: остановка или лимит. Действие забирает назад то, что записало как сделанное.
+const INTERRUPTED = ['canceled', 'agent_rate_limited', 'judge_rate_limited'];
 
 // Как агент продолжает свою же сессию: claude резюмит по --resume, agy — по --conversation, opencode — по --session.
 // Агента вне списка на доделку не зовём: без сессии он начал бы с нуля и затёр бы сделанное.
@@ -216,6 +220,10 @@ export function runAction(spec, ctx, input, opts = {}) {
   const a = spec.action;
   const events = createEventStream();
   const ac = new AbortController();
+  // Остановка демона гасит ран так же, как Ctrl+C в терминале.
+  const stop = () => ac.abort();
+  if (opts.signal?.aborted) stop();
+  else opts.signal?.addEventListener('abort', stop, { once: true });
   let runDir = null;
   let ws = null;
   let meta = null;
@@ -263,7 +271,12 @@ export function runAction(spec, ctx, input, opts = {}) {
     }
   }
 
-  const result = go().then(
+  const result = go().finally(async () => {
+    // Ctrl+C убивает и синхронный git push: он падает раньше, чем дойдёт очередь до обработчика сигнала.
+    await turn();
+    await turn();
+    opts.signal?.removeEventListener('abort', stop);
+  }).then(
     async (res) => {
       // Кнопки аппрува и есть уведомление: вторая строка в чат не нужна.
       if (!res?.pending_approval) await notify(true);
@@ -273,7 +286,9 @@ export function runAction(spec, ctx, input, opts = {}) {
       return res;
     },
     async (err) => {
-      const code = err.code ?? 'failed';
+      // Погашенные агент и судья падают со своими кодами, а причина одна - остановка.
+      const code = ac.signal.aborted ? 'canceled' : err.code ?? 'failed';
+      if (INTERRUPTED.includes(code)) a.interrupted?.(x);
       // Провал сохраняем как состояние рана: без него не отличить упавший ран от живого,
       // а id упавшего рана человек должен получить в хвосте ошибки.
       if (runDir) {
@@ -335,6 +350,8 @@ export function runAction(spec, ctx, input, opts = {}) {
         olderThanDays: opts.cfg?.journal?.maxAgeDays ?? null,
       });
       x.run = runDir;
+      // Сразу живой: подготовка идёт минуты, а ротация соседних ранов видит только meta.json.
+      patchRunMeta(runDir, { id: runDir.id, action: spec.name, created_at: new Date().toISOString(), state: 'running', pid: process.pid });
 
       // Изоляция до контекста: промпту нужны и путь worktree, и доступность зависимостей.
       x.phase('isolate', 'start');

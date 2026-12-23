@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { gitInTurn } from './checks.js';
+import { CliError } from './errors.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -168,7 +170,8 @@ export async function crossReviewStep({ ws, cfg, say, runImpl = runCrossReview, 
   if (touched.length) {
     try {
       ws.git(['add', '--', ...touched], ws.dir);
-      ws.git(['commit', '-m', 'fix: правки по кросс-ревью'], ws.dir);
+      const { code, stdout, stderr } = await gitInTurn(ws, ['commit', '-m', 'fix: правки по кросс-ревью'], { signal });
+      if (code !== 0) throw new CliError((stderr || stdout).trim().slice(-500) || `код ${code}`, 1, 'git_failed');
     } catch (err) {
       say(`⚠ Кросс-ревью не прогнано: коммит его правок не прошёл — ${err.message}`);
       return { ran: false, skipped: `коммит правок кросс-ревью не прошёл: ${err.message}` };

@@ -81,7 +81,8 @@ export function epicWork(epic, rows, { now }) {
 const pipelineGreen = (mr) => ['success', 'manual'].includes(mr.head_pipeline?.status) && mr.head_pipeline.sha === mr.sha;
 
 // Влить одобренное в ветку эпика по порядку сборки и закрыть MR, которые целиком в неё вошли.
-export async function epicJob(job, { cfg, ctx, stateRoot }) {
+// busy - MR, который прямо сейчас правит соседнее дело: его ветка вот-вот сменится.
+export async function epicJob(job, { cfg, ctx, stateRoot, busy = () => false }) {
   const epic = readEpics(stateRoot).find((e) => e.project === job.project && e.branch === job.branch);
   if (!epic || isMain(epic.branch, cfg.targetBranch)) return {};
   const { g, repo } = ctx;
@@ -99,6 +100,7 @@ export async function epicJob(job, { cfg, ctx, stateRoot }) {
     }
   };
 
+  const own = open.find((m) => m.source_branch === epic.branch);
   const into = open.filter((m) => m.target_branch === epic.branch && !m.draft);
   if (into.length) {
     const merged = new Set(((await g.listOpenMRs(repo, { state: 'merged', target_branch: epic.branch })) ?? []).map((m) => keyFromBranch(m.source_branch)));
@@ -113,7 +115,9 @@ export async function epicJob(job, { cfg, ctx, stateRoot }) {
         const name = `!${row.iid} ${mr.title}`;
         const before = epic.tasks.slice(0, place(row)).filter((k) => !merged.has(k));
         const back = epic.pairs[key];
-        if (before.length) waiting.push(`${name}: сначала ${before.join(', ')}`);
+        if (busy(row.iid)) waiting.push(`${name}: сейчас правлю его сам`);
+        else if (own && busy(own.iid)) waiting.push(`${name}: сейчас правлю ветку сборки (!${own.iid})`);
+        else if (before.length) waiting.push(`${name}: сначала ${before.join(', ')}`);
         else if (back && !(await backMerged(cfg, g, back))) waiting.push(`${name}: бэк ${back} ещё не влит`);
         else if (mr.state !== 'opened' || mr.detailed_merge_status !== 'mergeable' || mr.blocking_discussions_resolved === false || !pipelineGreen(mr)) {
           waiting.push(`${name}: ${mr.detailed_merge_status}, пайплайн ${mr.head_pipeline?.status ?? 'не запускался'}`);
@@ -128,13 +132,12 @@ export async function epicJob(job, { cfg, ctx, stateRoot }) {
   }
 
   // Код уедет в главную ветку вместе со сборкой: отдельный MR туда же больше не нужен.
-  const own = open.find((m) => m.source_branch === epic.branch);
   for (const m of own ? open : []) {
     if (m.iid === own.iid || m.target_branch !== own.target_branch) continue;
     await each(m, async () => {
       // Список снят до мержей: за это время в MR мог уйти новый коммит, а MR сборки - закрыться.
       const [{ sha, state }, epicMR] = await Promise.all([g.getMR(repo, m.iid), g.getMR(repo, own.iid)]);
-      if (epicMR.state !== 'opened' || epicMR.target_branch !== m.target_branch) return;
+      if (busy(m.iid) || busy(own.iid) || epicMR.state !== 'opened' || epicMR.target_branch !== m.target_branch) return;
       if (state !== 'opened' || !(await contains(g, repo, epic.branch, sha)) || await contains(g, repo, m.target_branch, sha)) return;
       await g.updateMR(repo, m.iid, { state_event: 'close' });
       lines.push(`📦 Закрыл !${m.iid} ${m.title}: целиком вошёл в сборку !${own.iid}\n${m.web_url}`);

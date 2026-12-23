@@ -7,6 +7,10 @@ export const autoQueueRoot = (stateRoot) => path.join(stateRoot, 'auto-queue');
 
 // Полосы независимы: долгая задача не держит ни срочный фикс, ни ответ в чате, ни разбор MR.
 export const LANES = ['urgent', 'chat', 'stand', 'mr', 'long'];
+// Сколько дел полосы идёт разом, у остальных - одно. Решение владельца (2026-12-23): каждый MR отдельно, до пяти.
+export const WIDTH = { mr: 5 };
+// Разбор и починка CI одного MR пишут в одну ветку: вместе их не берём.
+export const subjectOf = (job) => (job.iid ? `${job.project}!${job.iid}` : job.key);
 
 // Дело живёт месяц: сделанное остаётся на диске отметкой, чтобы то же самое не взяли второй раз.
 const TTL_SECONDS = 30 * 86_400;
@@ -37,10 +41,10 @@ export const findJob = (stateRoot, key, { now } = {}) => autoJobs(stateRoot, { n
 export const patchJob = (stateRoot, key, patch) => updateJob(autoQueueRoot(stateRoot), key, patch);
 export const dropJob = (stateRoot, key) => removeJob(autoQueueRoot(stateRoot), key);
 
-// Следующее дело полосы: самое давнее из тех, чьё время пришло.
-export function nextJob(stateRoot, lane, { now = Date.now() } = {}) {
+// Следующее дело полосы: самое давнее из тех, чьё время пришло. busy - то, что уже в работе.
+export function nextJob(stateRoot, lane, { now = Date.now(), busy = new Map() } = {}) {
   return autoJobs(stateRoot, { now })
-    .filter((j) => j.lane === lane && j.status === 'wait' && j.next_at <= now)
+    .filter((j) => j.lane === lane && j.status === 'wait' && j.next_at <= now && !busy.has(subjectOf(j)))
     .sort((a, b) => a.next_at - b.next_at || String(a.key).localeCompare(String(b.key)))[0] ?? null;
 }
 

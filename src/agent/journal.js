@@ -25,12 +25,14 @@ export function pruneRuns({
         if (!stat.isDirectory()) return null;
         let createdAt = stat.birthtimeMs;
         let state = null;
+        let pid = null;
         try {
           const meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
           if (meta.created_at) createdAt = new Date(meta.created_at).getTime();
           state = meta.state ?? null;
+          pid = meta.pid ?? null;
         } catch {}
-        return { id, dir, createdAt, state };
+        return { id, dir, createdAt, state, pid };
       } catch {
         return null;
       }
@@ -38,7 +40,8 @@ export function pruneRuns({
     .filter(Boolean)
     .sort((a, b) => b.createdAt - a.createdAt);
 
-  const candidates = entries.filter((e) => e.state !== 'pending_approval');
+  // Живой ран пишет в свой каталог до конца: параллельные раны за это время успевают выбрать весь лимит.
+  const candidates = entries.filter((e) => e.state !== 'pending_approval' && !(e.state === 'running' && pidAlive(e.pid)));
   const toDelete = new Set();
 
   // 1. Прун по возрасту: старше maxAgeDays удаляется даже внутри keep
