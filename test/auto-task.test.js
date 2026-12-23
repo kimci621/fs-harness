@@ -53,7 +53,10 @@ async function world(fn, over = {}) {
       transitions: async () => ({ transitions: [{ id: 5, name: 'В работу', to: { name: 'В работе' } }] }),
       transition: async (key, id) => { w.log.push(`jira:${id}`); },
     }),
-    mm: () => ({ thread: async () => ({ order: ['p'], posts: { p: { message: 'оплата не жмётся', create_at: 1 } } }), post: async (channel, text) => { w.log.push(`чат:${text}`); } }),
+    mm: () => ({ thread: async () => ({ order: ['p'], posts: { p: { message: 'оплата не жмётся', create_at: 1 } } }), post: async (channel, text) => {
+      if (w.chatDown) { w.chatDown = false; throw new Error('чат: 502'); }
+      w.log.push(`чат:${text}`);
+    } }),
   };
   w.put = (more = {}) => putJob(root, { key: 'task:FIT-1', kind: 'task', lane: 'long', issue: 'FIT-1', title: 'FIT-1', ...more }, { now: w.now });
   w.job = () => findJob(root, 'task:FIT-1', { now: w.now });
@@ -87,6 +90,38 @@ test('задача целиком: приём, статус, код, пусты�
   assert.equal(w.opts.passport, w.passport);
   assert.match(res.text, /отправил в ревью: https:\/\/gl\/9/);
   assert.equal(res.result.task, 'submitted');
+}));
+
+test('чат не ответил после сдачи: повтор только досылает ответ, что бы ни стало с MR и задачей', () => world(async (w) => {
+  w.put({ chat: { channel: 'c', root: 'r', post: 'p', text: 'сделай' } });
+  w.chatDown = true;
+  await assert.rejects(w.step(), /502/);
+  // Пока чат молчал, задачу забрал тестировщик, а MR влили.
+  w.issue.fields.assignee = { accountId: 'qa' };
+  w.mr = { ...READY, state: 'merged' };
+  const res = await w.step();
+  assert.equal(res.result.task, 'submitted');
+  assert.match(res.text, /отправил в ревью: https:\/\/gl\/9/);
+  assert.deepEqual(w.log.slice(-2), ['submit FIT-1', 'чат:Сделал, MR в ревью: https://gl/9']);
+  // Попросили ещё раз уже после этого - это новая работа.
+  finishJob(w.root, w.job(), { now: w.now });
+  w.issue.fields.assignee = { accountId: 'me' };
+  w.intakes.push({ ready: true, passport: w.passport });
+  w.mr = { ...READY };
+  w.put();
+  await w.step();
+  assert.equal(w.log.filter((l) => l === 'приём').length, 2);
+}));
+
+test('чат не ответил после отказа: код второй раз не пишем, причина та же', () => world(async (w) => {
+  w.put({ chat: { channel: 'c', root: 'r', post: 'p', text: 'сделай' } });
+  w.build = () => { throw new CliError('судья не пропустил', 1, 'judge_rejected'); };
+  w.chatDown = true;
+  await assert.rejects(w.step(), /502/);
+  const res = await w.step();
+  assert.match(res.text, /судья не пропустил/);
+  assert.equal(res.result.task, 'human');
+  assert.deepEqual(w.log, ['приём', 'jira:5', 'код:FIT-1→dev', 'чат:Не смог разобраться с этим сам.']);
 }));
 
 test('приём с вопросом: ждём владельца, ответ уходит во второй заход', () => world(async (w) => {
@@ -257,6 +292,18 @@ test('срочная поломка в моём открытом MR: чиним 
 
   w.build = () => { throw new CliError('не то', 1, 'judge_rejected'); };
   assert.equal((await w.step(fixJob)).result.fix, 'human');
+  assert.equal(w.log.at(-1), 'чат:Не смог разобраться с этим сам.');
+}));
+
+test('срочная правка моего MR отклонена, а чат не ответил: код второй раз не пишем', () => world(async (w) => {
+  w.open = [{ iid: 7, author: { username: 'amir' } }];
+  putFix(w, { about: 'FIT-1' });
+  w.build = () => { throw new CliError('не то', 1, 'judge_rejected'); };
+  w.chatDown = true;
+  await assert.rejects(w.step(fixJob), /502/);
+  const res = await w.step(fixJob);
+  assert.match(res.text, /не то/);
+  assert.equal(w.log.filter((l) => l.startsWith('код')).length, 1);
   assert.equal(w.log.at(-1), 'чат:Не смог разобраться с этим сам.');
 }));
 

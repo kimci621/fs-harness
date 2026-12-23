@@ -109,7 +109,8 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now, log,
   const url = issueUrl(ctx, key);
   const projectDir = expandHome(cfg.projectDir);
   // Сделанное помнится, пока дело не закрыто: повторная просьба из чата не начинает задачу заново.
-  const at = job.at && !job.at.over ? { ...job.at } : { started_at: now() };
+  // over - чем кончилось по этой просьбе (rev). Следующая просьба после итога - новая работа.
+  const at = job.at && (!job.at.over || job.at.over.rev === job.rev) ? { ...job.at } : { started_at: now() };
   const save = (patch) => recordStep(stateRoot, job, { at: Object.assign(at, patch) }, { signal, log, retryMs });
   const me = (await j.myself()).accountId;
   let issue;
@@ -120,11 +121,15 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now, log,
   };
   const isMine = await mine();
   const title = `${key} ${issue.fields.summary}`;
-  const stop = async (why) => {
-    await save({ over: true });
-    if (job.chat) await sayInThread(ctx, job.chat, cantDo(cfg));
+  // Итог помним до ответа в чат: чат не ответил - повтор только досылает его.
+  const finish = async ({ why, mr }) => {
+    await save({ over: { rev: job.rev, why, mr } });
+    if (job.chat) await sayInThread(ctx, job.chat, mr ? `Сделал, MR в ревью: ${mr}` : cantDo(cfg));
+    if (mr) return { text: `✅ ${escapeHtml(title)}\nСделал и отправил в ревью: ${mr}`, result: { task: 'submitted', mr } };
     return { text: `🙋 ${escapeHtml(title)}\nСам не доведу: ${escapeHtml(truncate(why, 1500))}\n${url}`, result: { task: 'human' } };
   };
+  const stop = (why) => finish({ why });
+  if (at.over) return finish(at.over);
 
   const taken = 'она назначена не на тебя. Назначь на себя и попроси ещё раз';
   if (!isMine) return stop(taken);
@@ -187,9 +192,7 @@ export async function taskJob(job, { cfg, ctx, signal, stateRoot, ask, now, log,
     // Правило владельца: сдача упала - показать ошибку и остановиться, руками цепочку не собирать.
     return stop(`код готов, а сдача не прошла: ${err.message}\n${mr.web_url}`);
   }
-  await save({ over: true });
-  if (job.chat) await sayInThread(ctx, job.chat, `Сделал, MR в ревью: ${mr.web_url}`);
-  return { text: `✅ ${escapeHtml(title)}\nСделал и отправил в ревью: ${mr.web_url}`, result: { task: 'submitted', mr: mr.web_url } };
+  return finish({ mr: mr.web_url });
 }
 
 // Срочная поломка из чата. Мой открытый MR по этой задаче чиним на месте, остальное идёт путём новой задачи:
@@ -212,6 +215,12 @@ export async function fixJob(job, api, deps = {}) {
       const at = { ...job.at };
       const save = (patch) => recordStep(stateRoot, job, { at: Object.assign(at, patch) }, { signal, log, retryMs });
       const post = { id: job.chat.post, channel_id: job.chat.channel, root_id: job.chat.root, message: job.chat.text };
+      const refuse = async (why) => {
+        await save({ over: { rev: job.rev, why } });
+        await sayInThread(ctx, job.chat, cantDo(cfg));
+        return { text: `🙋 Срочную правку по ${job.about} сам не доведу: ${escapeHtml(truncate(why, 1500))}`, result: { fix: 'human' } };
+      };
+      if (at.over?.rev === job.rev) return refuse(at.over.why);
       let mr;
       try {
         ({ mr } = await build(urgentFixAction, [], {
@@ -219,8 +228,7 @@ export async function fixJob(job, api, deps = {}) {
         }, { cfg, ctx, projectDir, at, save, signal, stateRoot }, { run, agentOf }));
       } catch (err) {
         if (!REFUSED.has(err.code)) throw err;
-        await sayInThread(ctx, job.chat, cantDo(cfg));
-        return { text: `🙋 Срочную правку по ${job.about} сам не доведу: ${escapeHtml(truncate(err.message, 1500))}`, result: { fix: 'human' } };
+        return refuse(err.message);
       }
       return { text: `✅ Починил по сообщению в чате: ${mr.web_url}`, result: { fix: 'pushed', mr: mr.web_url } };
     }
