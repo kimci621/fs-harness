@@ -4,12 +4,12 @@ import { CliError } from './errors.js';
 
 // Скилл владельца через claude -p: его настройки, хуки и права, как в обычной сессии.
 // Возвращает последнюю реплику. Процесс запускается группой: по сроку гаснут и ревьюеры, которых поднял скилл.
-export async function runSkill({ prompt, cwd, timeoutMs, signal, model = 'claude-opus-5-6', effort = 'medium', env = {}, spawnImpl = spawnAgent }) {
+export async function runSkill({ prompt, cwd, timeoutMs, signal, model = 'claude-opus-5-6', effort = 'medium', env = {}, tmp, spawnImpl = spawnAgent }) {
   const stop = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
   const child = spawnImpl({
     bin: 'claude',
     args: ['-p', '--model', model, '--effort', effort, '--output-format', 'json'],
-    cwd, env: { ...process.env, ...env }, signal: stop, input: prompt,
+    cwd, env: { ...process.env, ...env }, signal: stop, input: prompt, tmp,
   });
   const out = { stdout: [], stderr: [] };
   child.events.on((e) => { if (e.t === 'log') out[e.stream].push(e.text); });

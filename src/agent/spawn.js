@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
+import { sessionTmp } from '../tmp.js';
 import { createEventStream } from './events.js';
 
 // Асинхронный запуск агента со стримом вывода. stdio:'inherit' больше нигде:
@@ -11,11 +13,18 @@ import { createEventStream } from './events.js';
 //
 // input — промпт в stdin. Аргументом он не идёт: дифф в задании судьи бывает в сотни
 // килобайт, а argv на macOS ограничен мегабайтом на весь вызов.
-export function spawnAgent({ bin, args = [], cwd, env, signal, input = null, keepStdin = false, killGraceMs = 5000 }) {
+//
+// tmp — папка временных файлов рана. Не дали — у процесса будет своя, до его конца.
+export function spawnAgent({ bin, args = [], cwd, env, signal, input = null, keepStdin = false, killGraceMs = 5000, tmp = null }) {
   const events = createEventStream();
+  const TMPDIR = tmp ?? sessionTmp();
+  const dropTmp = () => {
+    if (tmp) return;
+    try { rmSync(TMPDIR, { recursive: true, force: true, maxRetries: 3 }); } catch { /* доберёт уборка */ }
+  };
   const child = spawn(bin, args, {
     cwd,
-    env: { CLAUDE_ROUTER_OFF: '1', ...env },
+    env: { CLAUDE_ROUTER_OFF: '1', ...env, TMPDIR, CLAUDE_CODE_TMPDIR: TMPDIR },
     detached: process.platform !== 'win32',
     stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
@@ -77,6 +86,7 @@ export function spawnAgent({ bin, args = [], cwd, env, signal, input = null, kee
     child.on('error', (err) => {
       cleanupSignal();
       clearTimeout(killTimer);
+      dropTmp();
       events.push({ t: 'error', code: 'spawn_failed', message: err.message });
       events.close();
       reject(err);
@@ -85,6 +95,7 @@ export function spawnAgent({ bin, args = [], cwd, env, signal, input = null, kee
       cleanupSignal();
       await drained;
       clearTimeout(killTimer);
+      dropTmp();
       const done = { ok: code === 0, code, signal: sig };
       events.push({ t: 'done', ...done });
       events.close();

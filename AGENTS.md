@@ -20,6 +20,7 @@ src/commands/*.js       по файлу на команду: mrs, mr, jobs, run,
 src/commands/resolve-all.js все мои открытые MR параллельно под локом MR: conflict в режиме sync → threads → реплика в тред задачи в MM
 src/worktrees.js        инвентаризация и gc временных worktree (orphan, run-done, task; упавший ран без локальной работы — через сутки, брошенный и тот, что уже не доиграть, — сразу); saveLocalWork — незапушенное перед удалением папки в left.bundle рана
 src/dead-runs.js        sweepDeadRuns: ран, чей процесс умер, получает state abandoned
+src/tmp.js              временные файлы сессий: папка рана runs/<id>/tmp под короткой ссылкой /tmp/fsh-<id>, своя папка у сессии без рана; sweepTmp — уборка оставшегося
 src/commands/worktrees.js команда fsh worktrees: список и очистка (gc)
 src/locks.js            файловые локи по ветке/MR (<repo>:<branch>|<repo>:mr<iid>) для сериализации; gcLocks убирает локи мёртвых pid (часовой цикл демона)
 src/worker.js           пул воркеров: параллельное исполнение заданий очереди (concurrency, attempts)
@@ -71,7 +72,7 @@ src/prompts/voice.md    манера речи владельца: подстав
 src/branch-sync.js      fast-forward главных веток (dev/master/main) репозиториев из branchSync.repos: merge --ff-only в выписанном worktree, fetch <ветка>:<ветка> в невыписанную
 src/commands/watch.js   fsh watch: один опрос и сообщение на MR с кнопкой fix, --daemon (цикл по всем проектам, только уведомления), install (печать launchd/systemd-юнита)
 src/agents.js           профили агента: имя → bin/args/env/keyFile, ключ читается при запуске
-src/agent/spawn.js      запуск агента процессом: промпт в stdin, стрим строк, abort, SIGTERM→SIGKILL
+src/agent/spawn.js      запуск агента процессом: промпт в stdin, стрим строк, abort, SIGTERM→SIGKILL, своя TMPDIR
 src/agent/events.js     поток событий с pull-семантикой (буфер + курсор на итератор)
 src/agent/stream.js     разбор stream-json: claude (type), agy (event), opencode (run --format json)
 src/chat.js             многоходовый чат с агентом: живой процесс на NDJSON (claude, agy), процесс на ход (opencode)

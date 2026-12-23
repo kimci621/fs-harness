@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { runSkill } from './skill-run.js';
+import { TMP_RULE } from './tmp.js';
 import { gitInTurn, sh } from './checks.js';
 import { opencodeOff as whyNoOpencode } from './cross-review.js';
 import { CliError } from './errors.js';
@@ -181,12 +182,13 @@ ${red.map((r, i) => `${i + 1}. ${r}`).join('\n\n')}
 - Не пушь, не создавай и не меняй MR, ничего не пиши в Jira, GitLab и чат. Разрешена только загрузка скриншотов, если её требует проверка.
 - Рядом могут идти такие же сессии по другим MR. Dev-сервер подними свой, на свободном порту, и открывай только его адрес. Чужие процессы не трогай.
 - Останови за собой всё, что запустил: dev-сервер, браузер, контейнеры.
+- ${TMP_RULE}
 
 Если проверку честно пройти нельзя, не обходи её: ответь, что именно мешает.`;
 
 // Сессия с настройками владельца чинит то, что не пустило.
-export function fixGates(ws, plan, red, { signal, run = runSkill } = {}) {
-  return run({ prompt: gatePrompt(ws, plan, red), cwd: ws.dir, timeoutMs: GATE_MS, signal });
+export function fixGates(ws, plan, red, { signal, tmp, run = runSkill } = {}) {
+  return run({ prompt: gatePrompt(ws, plan, red), cwd: ws.dir, timeoutMs: GATE_MS, signal, tmp });
 }
 
 // Проверки прошли на этом же коммите: настоящий push второй раз их не гоняет.

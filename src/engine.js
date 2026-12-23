@@ -22,6 +22,7 @@ import { confirm } from './ui.js';
 import { makeLogger, finish } from './output.js';
 import { fmtDuration, hhmmss } from './format.js';
 import { saveLocalWork } from './worktrees.js';
+import { dropRunTmp, runTmp, TMP_RULE, unlinkRunTmp } from './tmp.js';
 import { getTelegramTarget, postTelegram, runMessage } from './notify.js';
 import { approvalNonce, sendApprovalRequest } from './tgbot.js';
 import { CliError } from './errors.js';
@@ -107,10 +108,11 @@ export async function spawnSession(x, text, { resume = false, agentName, session
     : isOpencode ? ['--format', 'json']
     : streamJson ? ['--output-format', 'stream-json', '--verbose', '-p']
     : ['-p'];
+  const message = resume || !x.run ? text : `${text}\n\n${TMP_RULE}`;
   const input =
     isAgy
-      ? `${JSON.stringify({ event: 'user', message: { role: 'user', content: text } })}\n`
-      : text;
+      ? `${JSON.stringify({ event: 'user', message: { role: 'user', content: message } })}\n`
+      : message;
 
   x.phase?.('agent', 'start', agent.name);
   x.say?.(`🤖 ${resume ? 'Возвращаю задачу' : 'Запускаю'} ${agent.name}…`);
@@ -123,6 +125,7 @@ export async function spawnSession(x, text, { resume = false, agentName, session
     cwd: ws.dir,
     env: { ...process.env, CLAUDE_ROUTER_OFF: '1', ...agent.env, GL_HELPER_MR: String(x.target?.iid ?? ''), GL_HELPER_REPO: ctx.repo ?? '' },
     signal: x.signal,
+    tmp: x.run ? runTmp(x.run) : undefined,
   });
   const out = [];
   const errOut = [];
@@ -478,6 +481,9 @@ export function runAction(spec, ctx, input, opts = {}) {
       // Без return: он проглатывал летящее исключение и действие возвращало undefined.
       if (ws && dropped() && (meta?.isolation ?? a.isolation) === 'ephemeral-worktree') keep = keepAfterDrop();
       if (ws) ws.cleanup(keep);
+      try {
+        if (runDir) (keep ? unlinkRunTmp : dropRunTmp)(runDir);
+      } catch { /* итог рана важнее, папку доберёт уборка */ }
     }
   }
 
@@ -596,7 +602,7 @@ export function runAction(spec, ctx, input, opts = {}) {
       }
       x.say(`🚧 Push не пускают проверки (${round}/${GATE_ROUNDS}), прохожу их.`);
       if (plan.report) stampReport(runDir, '');
-      const said = await fixGates(ws, plan, red, { signal: ac.signal, run: opts.runSkillImpl });
+      const said = await fixGates(ws, plan, red, { signal: ac.signal, tmp: runTmp(runDir), run: opts.runSkillImpl });
       saveArtifact(runDir, `gates-${round}-answer.txt`, said);
       const before = x.facts.head_sha + x.extra; // extra - то, что уйдёт людям: ответы в треды
       await collect(x);

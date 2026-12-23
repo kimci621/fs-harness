@@ -9,6 +9,7 @@ import { gitProbe } from './resolve-all.js';
 import { loadConfig, expandHome } from '../config.js';
 import { gcWorktrees, runHasCommit } from '../worktrees.js';
 import { sweepDeadRuns } from '../dead-runs.js';
+import { sweepTmp } from '../tmp.js';
 import { gcLocks } from '../locks.js';
 import { createGlab } from '../glab.js';
 import { createCtx } from '../registry.js';
@@ -343,6 +344,11 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           }
         } catch (err) {
           log(`${stamp()} gc worktrees не удался: ${err.message}`);
+        }
+        try {
+          sweepTmp({ runsRoot: opts.runsDir ? expandHome(opts.runsDir) : undefined, say: (m) => log(`${stamp()} ${m}`) });
+        } catch (err) {
+          log(`${stamp()} gc временных файлов не удался: ${err.message}`);
         }
         try {
           const freed = (deps.gcLocksImpl || gcLocks)({ root: deps.locksRoot });

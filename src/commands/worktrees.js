@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { listWorktrees, gcWorktrees } from '../worktrees.js';
 import { sweepDeadRuns } from '../dead-runs.js';
+import { sweepTmp } from '../tmp.js';
 import { expandHome } from '../config.js';
 import { table } from '../format.js';
 import { finish } from '../output.js';
@@ -101,6 +102,7 @@ export async function cmdWorktrees(ctx, args = [], opts = {}) {
       repo: ctx.repo,
       say: (msg) => { if (!opts.json) console.log(msg); },
     });
+    sweepTmp({ runsRoot, say: (msg) => { if (!opts.json) console.log(msg); } });
 
     const result = { ok: true, cleaned: deleted.length, worktrees: deleted };
     if (opts.asObject) return result;
