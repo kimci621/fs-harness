@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { autoWork } from '../src/auto-digest.js';
-import { failJob, findJob, finishJob, putJob } from '../src/auto-queue.js';
+import { claimJob, failJob, findJob, finishJob, putJob } from '../src/auto-queue.js';
 import { openAsk } from '../src/asks.js';
 import { cmdMentions } from '../src/commands/mentions.js';
 import { buildDigest } from '../src/digest.js';
@@ -53,6 +53,12 @@ test('дайджест режима: что сделано, чем кончил�
     'Не выкатил: feature/FIT-8',
     'Осталось тебе: FIT-3 Оплата',
   ]);
+}));
+
+test('дайджест режима: начатое видно отдельно от очереди', () => rig(({ root, put, work }) => {
+  claimJob(root, put({ iid: 31 }), { now: TO - HOUR });
+  put({ iid: 32 });
+  assert.deepEqual(work().lines, ['Сейчас в работе: !31', 'В очереди ещё: 1']);
 }));
 
 test('дайджест режима: сбои, лимит, вопросы, очередь и застрявшие MR', () => rig(({ root, put, fail, work }) => {

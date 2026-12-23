@@ -10,7 +10,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "HOME=$(mktemp -d) node --test \"test/*.test.js\""
+    "test": "HOME=$(mktemp -d) PATH=\"$PWD/test/bin:$PATH\" node --test \"test/*.test.js\"",
+    "test:bd": "HOME=$(mktemp -d) node --test test/beads.test.js"
   },
   "dependencies": {
     "fuse.js": "^7.5.0",

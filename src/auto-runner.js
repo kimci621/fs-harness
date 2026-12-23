@@ -1,21 +1,48 @@
-import { failJob, finishJob, LANES, nextJob, subjectOf, WIDTH } from './auto-queue.js';
+import { autoJobs, claimJob, closeJob, failJob, finishJob, LANES, nextJob, releaseJobs, returnJob, subjectOf, WIDTH } from './auto-queue.js';
 import { askOwner } from './asks.js';
 import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
 import { isPaused } from './pause.js';
+import { runHasCommit } from './worktrees.js';
 
 export const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
 export const hhmm = (ms) => new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
+// Дела по MR: влит или закрыт - делать нечего. Из них в саму ветку пишут два.
+const MR_KINDS = new Set(['mr', 'ci', 'review', 'remind']);
+const BRANCH_KINDS = new Set(['mr', 'ci']);
+const MR_OVER = { merged: 'MR уже влит', closed: 'MR закрыт' };
+
 // Разбор очереди автономного режима: полосы независимы, внутри полосы разом идёт не больше WIDTH дел.
 // handlers: вид дела → async (job, api) → { text?, buttons? }; исключение - сбой дела.
 // api.ask - вопрос владельцу: вернёт ответ или отложит дело до ответа.
-export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined }) {
+export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined, hasCommit = runHasCommit }) {
   const lanes = new Map(LANES.map((lane) => [lane, new Map()])); // полоса → что в ней сейчас идёт
+  const live = new Map(); // ключ дела → чем его остановить
+  const movedOnce = new Map(); // ключ дела → чужой коммит, из-за которого его уже начинали заново
   // О паузе из-за лимита говорим один раз на срок, а не на каждое дело.
   const toldLimits = new Set();
 
+  // Начатое без хозяина: разбирает дела только этот процесс, значит прежний умер.
+  function release() {
+    for (const j of releaseJobs(stateRoot, { now: now(), keep: (it) => live.has(it.key) })) {
+      log(`дело ${j.key}: процесс ${j.abandoned.pid} умер посреди работы, беру заново`);
+    }
+  }
+  release();
+
   async function runOne(job) {
+    const ac = new AbortController();
+    const run = { stop: (reason) => { run.dropped ??= reason; ac.abort(reason); } };
+    live.set(job.key, run);
+    try {
+      await work(job, run, AbortSignal.any([signal, ac.signal]));
+    } finally {
+      live.delete(job.key);
+    }
+  }
+
+  async function work(job, run, jobSignal) {
     let cfg;
     try {
       cfg = loadCfg(env, { project: job.project });
@@ -34,13 +61,22 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     );
     const busy = (iid) => [...lanes.values()].some((running) => running.has(subjectOf({ project: job.project, iid })));
     try {
-      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal, stateRoot, now, log, ask, busy })) ?? {};
+      const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal: jobSignal, stateRoot, now, log, ask, busy })) ?? {};
       // Вернулось без ошибки - сделано, даже если демон уже останавливают: повтор написал бы людям второй раз.
       finishJob(stateRoot, job, { now: now(), result: res.result ?? null });
+      live.delete(job.key);
       if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
     } catch (err) {
       // Остановка демона - не сбой: дело возьмёт следующий запуск с теми же попытками.
-      if (signal.aborted) return;
+      if (signal.aborted) return void returnJob(stateRoot, job, { now: now() });
+      if (run.dropped) {
+        const { message, again, tell } = run.dropped;
+        if (again) returnJob(stateRoot, job, { now: now() });
+        else closeJob(stateRoot, job.key, message, { now: now() });
+        log(`${cfg.repo}: дело ${job.key} остановлено - ${message}`);
+        if (tell) await say(cfg, `⏹ ${escapeHtml(job.title || job.key)}: ${message}, работу остановил.`).catch((e) => log(`${cfg.repo}: сообщение об остановке не ушло - ${e.message}`));
+        return;
+      }
       const limited = LIMIT_CODES.has(err.code);
       if (limited) err.postpone = true;
       const { attempts, next_at, tell } = failJob(stateRoot, job, err, { now: now() });
@@ -63,7 +99,9 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     const running = lanes.get(lane);
     try {
       // Стоп-файл поднят - новое дело не берём, начатое доделываем.
-      for (let job; running.size < (WIDTH[lane] ?? 1) && !signal.aborted && !isPaused(stateRoot) && (job = nextJob(stateRoot, lane, { now: now(), busy: running }));) {
+      for (let next; running.size < (WIDTH[lane] ?? 1) && !signal.aborted && !isPaused(stateRoot) && (next = nextJob(stateRoot, lane, { now: now(), busy: running }));) {
+        const job = claimJob(stateRoot, next, { now: now() });
+        if (!job) continue; // закрыли или отложили, пока выбирали
         const subject = subjectOf(job);
         running.set(subject, runOne(job)
           .finally(() => running.delete(subject))
@@ -74,8 +112,46 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     }
   }
 
+  const drop = (message, more) => Object.assign(new Error(message), { code: 'run_dropped', ...more });
+
+  // Проверка начатого, раз в минуту: дело закрыли руками, MR влит или закрыт, в ветку пришёл чужой коммит.
+  async function sweep() {
+    release();
+    const mrs = new Map();
+    const mrOf = (job) => {
+      const key = subjectOf(job);
+      if (!mrs.has(key)) {
+        mrs.set(key, (async () => {
+          const cfg = loadCfg(env, { project: job.project });
+          return cfg.watch?.enabled === false ? null : { repo: cfg.repo, ...await makeCtx(cfg).g.getMR(cfg.repo, job.iid) };
+        })().catch((err) => log(`!${job.iid}: не проверил, жив ли MR - ${err.message}`)));
+      }
+      return mrs.get(key);
+    };
+    for (const job of autoJobs(stateRoot, { now: now() })) {
+      const run = live.get(job.key);
+      if (run && job.status !== 'work') {
+        run.stop(drop('дело закрыли или отложили руками', { again: true }));
+        continue;
+      }
+      if (job.status === 'done' || !job.iid || !MR_KINDS.has(job.kind)) continue;
+      const mr = await mrOf(job);
+      if (!mr) continue;
+      const over = MR_OVER[mr.state];
+      if (over && live.has(job.key)) live.get(job.key).stop(drop(over, { tell: true }));
+      else if (over) {
+        if (closeJob(stateRoot, job.key, over, { now: now() })) log(`${mr.repo}: дело ${job.key} закрыто - ${over}`);
+      } else if (BRANCH_KINDS.has(job.kind) && live.has(job.key) && movedOnce.get(job.key) !== mr.sha
+        && hasCommit({ repo: mr.repo, iid: job.iid }, mr.sha) === false) {
+        movedOnce.set(job.key, mr.sha);
+        live.get(job.key).stop(drop('в ветку пришли новые коммиты, начну заново', { again: true }));
+      }
+    }
+  }
+
   return {
     kick,
+    sweep,
     async idle() {
       for (let left; (left = [...lanes.values()].flatMap((running) => [...running.values()])).length;) await Promise.all(left);
     },

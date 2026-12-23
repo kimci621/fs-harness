@@ -10,6 +10,7 @@ import { loadConfig, CONFIG_PATH, expandHome } from '../config.js';
 import { readSecret, addCommand } from '../secrets.js';
 import { daemonSecretIssues, daemonSecretsNeeded } from '../watch.js';
 import { isPaused } from '../pause.js';
+import { bdProblem, bdVersion } from '../beads.js';
 import { cmdInit } from './init.js';
 
 // fsh doctor — самодиагностика окружения: программы, конфиг, API, git, судья.
@@ -194,6 +195,7 @@ export async function cmdDoctor({ repo, host, projectDir, json, asObject, comman
       env: process.env,
       ...readPause(),
       pmsetOut: tryExec('pmset', ['-g']),
+      bdOut: readBdVersion(),
       missingSkills: ['my-mr-review', 'task-intake'].filter((n) => !existsSync(path.join(homedir(), '.claude', 'skills', n, 'SKILL.md'))),
     })) checks.push(c);
   }
@@ -233,7 +235,7 @@ export function mattermostCheck({ cfg = {}, token = null, me = null, error = nul
 
 // Готовность к автономной неделе. Чистая функция: всё, что надо спросить у системы
 // (pmset, стоп-файл, env), приходит аргументами — так это проверяемо тестом.
-export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pauseError = null, pmsetOut = null, now = new Date(), readSecretImpl = readSecret, missingSkills = null }) {
+export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, paused = false, pauseError = null, pmsetOut = null, now = new Date(), readSecretImpl = readSecret, missingSkills = null, bdOut }) {
   const checks = [];
   const add = (name, ok, detail, critical = false) => checks.push({ name, ok, critical, detail });
   const cfgs = [cfg, ...projectCfgs];
@@ -304,6 +306,8 @@ export function autoReadiness({ cfg = {}, projectCfgs = [], env = process.env, p
       : 'my-mr-review и task-intake на месте');
   }
 
+  if (bdOut !== undefined) add('авто: beads', !bdProblem(bdOut), bdProblem(bdOut) ?? bdOut, true);
+
   // Дата сравнивается с местной, а не с UTC: в MSK последний день отпуска иначе живёт лишние три часа.
   const today = localDay(now);
   if (!m.onVacationUntil) add('авто: отпуск', false, 'mentions.onVacationUntil не задан — в отказе не будет даты возвращения');
@@ -328,6 +332,14 @@ function readPause() {
     return { paused: isPaused() };
   } catch (err) {
     return { pauseError: err };
+  }
+}
+
+function readBdVersion() {
+  try {
+    return bdVersion();
+  } catch {
+    return null;
   }
 }
 

@@ -50,6 +50,8 @@ import { CliError } from './errors.js';
 import { runSingle } from './locks.js';
 import { cmdUp, cmdUpStatus } from './commands/up.js';
 import { mark } from './alive.js';
+import { prepareQueue } from './auto-queue.js';
+import { STATE_ROOT } from './pause.js';
 import { getTelegramTarget, postTelegram } from './notify.js';
 import { cmdQaBot } from './commands/qa-bot.js';
 import { cmdMentions } from './commands/mentions.js';
@@ -565,6 +567,7 @@ export const COMMANDS = [
       if (args.length) throw new CliError(`Неизвестные аргументы up: ${args.join(' ')}. Есть install и status.`, 1, 'usage');
       return cmdUp(opts, {
         beat: (extra) => mark('up', extra),
+        prepare: () => prepareQueue(STATE_ROOT),
         branchRepos: ctx.cfg.branchSync.repos,
         restartBackoffSeconds: ctx.cfg.mentions?.restartBackoffSeconds,
         mentions: ctx.cfg.mentions,

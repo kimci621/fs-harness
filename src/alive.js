@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { autoJobs, TELL_AT } from './auto-queue.js';
 import { hhmm } from './auto-runner.js';
+import { beadsDir } from './beads.js';
 import { isPidAlive } from './locks.js';
 import { STATE_ROOT, isPaused } from './pause.js';
 
@@ -43,9 +44,18 @@ export function upStatus({ root = STATE_ROOT, now = Date.now(), alive = isPidAli
     const what = fresh ? `работал ${ago(silent)} назад` : good ? 'запускается' : `молчит с самого старта, ${ago(silent)}`;
     lines.push(`${good ? '✅' : '❌'} ${name}: ${what}`);
   }
-  const jobs = autoJobs(root, { now }).filter((j) => j.status === 'wait');
+  const all = autoJobs(root, { now });
+  const running = all.filter((j) => j.status === 'work');
+  const jobs = all.filter((j) => j.status === 'wait');
   const stuck = jobs.filter((j) => j.attempts >= TELL_AT);
-  if (up.auto) lines.push(`Очередь: ${jobs.length ? `ждут ${jobs.length}${stuck.length ? `, из них не выходит ${stuck.length}` : ''}` : 'пусто'}`);
+  if (up.auto) {
+    const asks = jobs.filter((j) => j.error?.code === 'waiting_owner').length;
+    const parts = [stuck.length && `не выходит ${stuck.length}`, asks && `твоего ответа ${asks}`].filter(Boolean);
+    if (all.length) lines.push(`Все дела: bd -C ${beadsDir(root)} list`);
+    for (const j of running) lines.push(`🔧 ${j.title || j.key}: в работе${j.run ? ` ${ago(now - j.run.at)}` : ''}`);
+    for (const j of jobs.filter((it) => it.abandoned)) lines.push(`💀 ${j.title || j.key}: брошено, процесс умер, возьму заново`);
+    lines.push(`Очередь: ${jobs.length ? `ждут ${jobs.length}${parts.length ? `, из них ${parts.join(', ')}` : ''}` : 'пусто'}`);
+  }
   if (paused(root)) lines.push('⏸ Поднят PAUSE: новые дела не берутся. Снять: fsh auto resume');
   return { ok, lines: [`${ok ? '✅' : '❌'} fsh up${up.auto ? ' --auto' : ''} с ${hhmm(up.at)}, pid ${up.pid}`, ...lines], stuck: stuck.map((j) => ({ key: j.key, error: j.error?.message ?? null })) };
 }

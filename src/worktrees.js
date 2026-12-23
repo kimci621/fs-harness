@@ -2,7 +2,23 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { WORKTREE_ROOT, makeGit, removeWorktree } from './workspace.js';
-import { RUNS_DIR } from './agent/journal.js';
+import { RUNS_DIR, readMetas } from './agent/journal.js';
+
+// Есть ли коммит в рабочей копии нашего идущего рана по этому MR. null - копии ещё нет, сравнивать не с чем.
+export function runHasCommit({ repo, iid }, sha, { runsRoot = RUNS_DIR } = {}) {
+  const run = readMetas(runsRoot)
+    .filter(({ meta: m }) => m.state === 'running' && m.pid === process.pid && m.repo === repo && m.mr === iid && m.isolation === 'ephemeral-worktree' && existsSync(m.worktree))
+    .sort((a, b) => String(b.meta.created_at).localeCompare(String(a.meta.created_at)))[0];
+  if (!run) return null;
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: run.meta.worktree, stdio: 'ignore' });
+    return true;
+  } catch (err) {
+    // 1 - коммит не предок, 128 - такого коммита в копии вовсе нет.
+    if (Number.isInteger(err.status)) return false;
+    throw err;
+  }
+}
 
 // Инвентаризация каталогов worktree: статус, возраст, привязка к ранам.
 export function listWorktrees({
@@ -16,21 +32,13 @@ export function listWorktrees({
 
   // Собираем мету всех ранов для сопоставления
   const runsByWorktree = new Map();
-  if (existsSync(runsRoot)) {
-    for (const id of readdirSync(runsRoot)) {
-      const metaFile = path.join(runsRoot, id, 'meta.json');
-      if (!existsSync(metaFile)) continue;
-      try {
-        const meta = JSON.parse(readFileSync(metaFile, 'utf8'));
-        if (meta?.worktree) {
-          const prev = runsByWorktree.get(meta.worktree);
-          const isLive = meta.state === 'running' || meta.state === 'pending_approval';
-          const prevLive = prev?.meta?.state === 'running' || prev?.meta?.state === 'pending_approval';
-          if (!prev || (isLive && !prevLive) || (!prevLive && new Date(meta.created_at || 0) > new Date(prev.meta?.created_at || 0))) {
-            runsByWorktree.set(meta.worktree, { id, meta });
-          }
-        }
-      } catch {}
+  for (const { id, meta } of readMetas(runsRoot)) {
+    if (!meta.worktree) continue;
+    const prev = runsByWorktree.get(meta.worktree);
+    const isLive = meta.state === 'running' || meta.state === 'pending_approval';
+    const prevLive = prev?.meta?.state === 'running' || prev?.meta?.state === 'pending_approval';
+    if (!prev || (isLive && !prevLive) || (!prevLive && new Date(meta.created_at || 0) > new Date(prev.meta?.created_at || 0))) {
+      runsByWorktree.set(meta.worktree, { id, meta });
     }
   }
 

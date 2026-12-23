@@ -7,14 +7,14 @@ import { sendButtons, sendMessage, formatWatchEvent, fixButtons, issueFixButton,
 import { cmdResolveAll } from './resolve-all.js';
 import { gitProbe } from './resolve-all.js';
 import { loadConfig, expandHome } from '../config.js';
-import { gcWorktrees } from '../worktrees.js';
+import { gcWorktrees, runHasCommit } from '../worktrees.js';
 import { gcLocks } from '../locks.js';
 import { createGlab } from '../glab.js';
 import { createCtx } from '../registry.js';
 import { listAuto, advanceTask } from '../auto.js';
 import { CliError } from '../errors.js';
 import { runWaits } from '../waits.js';
-import { LANES, putJob } from '../auto-queue.js';
+import { LANES, pruneJobs, putJob } from '../auto-queue.js';
 import { createRunner } from '../auto-runner.js';
 import { resolveMrJob } from '../auto-jobs.js';
 import { draftJob, issueJob, reviewJob } from '../auto-chat.js';
@@ -222,6 +222,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   const runner = forceResolve ? createRunner({
     stateRoot, loadCfg, env, makeCtx, say, now, signal: ac.signal,
     log: (m) => log(`${stamp()} ${m}`),
+    hasCommit: (mr, sha) => runHasCommit(mr, sha, { runsRoot: opts.runsDir ? expandHome(opts.runsDir) : undefined }),
     handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, epic: epicJob, task: taskJob, fix: fixJob, deploy: deployJob, ...deps.handlers },
     retryButtons: (cfg, job) => (job.kind === 'mr' && (cfg.telegram?.allowed_user_ids ?? []).length
       ? fixButtons(job.iid, issueFixButton(stateRoot, { project: cfg.activeProject ?? '', repo: cfg.repo, iid: job.iid }), '🔁 Повторить')
@@ -288,6 +289,8 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   };
   let lastGc = 0;
   let lastWaits = -Infinity;
+  let lastSweep = now();
+  let storeDown = false; // о сломанной базе говорим один раз
   let cycle = 0;
   log(`${stamp()} watcher: проекты ${names.join(', ')}`);
   try {
@@ -418,6 +421,18 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
       }
       // Срочное, ответ владельца и повтор по сроку не ждут следующего опроса GitLab.
       if (runner) {
+        if (now() - lastSweep >= 60_000) {
+          lastSweep = now();
+          try {
+            await runner.sweep();
+            await pruneJobs(stateRoot, { now: now() });
+            storeDown = false;
+          } catch (err) {
+            log(`${stamp()} проверка начатого упала - ${err.message}`);
+            if (!storeDown) await say(rootCfg, `❌ База дел не отвечает, автономный режим стоит: ${escapeHtml(err.message)}`).catch(() => {});
+            storeDown = true;
+          }
+        }
         LANES.forEach((lane) => runner.kick(lane));
         waitSec = Math.min(waitSec, 10);
       }

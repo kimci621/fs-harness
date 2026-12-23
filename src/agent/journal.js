@@ -6,6 +6,19 @@ import { CliError } from '../errors.js';
 export const RUNS_DIR = path.join(homedir(), '.local', 'state', 'fs-harness', 'runs');
 export const MAX_ARCHIVES = 50;
 
+// Меты всех ранов. Каталог без meta.json или с недописанной - ещё не ран.
+export function readMetas(root = RUNS_DIR) {
+  if (!existsSync(root)) return [];
+  return readdirSync(root).flatMap((id) => {
+    const dir = path.join(root, id);
+    try {
+      return [{ id, dir, meta: JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8')) ?? {} }];
+    } catch {
+      return [];
+    }
+  });
+}
+
 // Удаляет старые архивы ранов сверх лимита keep (все архивы максимум 50 шт)
 // или старше olderThanDays.
 // pending_approval не трогаем, пока не протухнет (сутки): свежий ран ждёт кнопку,

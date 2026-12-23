@@ -230,3 +230,15 @@ test('--auto: проект без проверок, новые задачи и �
   assert.deepEqual(good.filter((c) => !c.ok), []);
   assert.match(pick(good, 'авто: новые задачи').detail, /беру сам в front/);
 });
+
+test('дела лежат в beads: нет bd или он старый - критическая претензия с командой установки', () => {
+  const bd = (bdOut) => pick(autoReadiness({ ...base, bdOut }), 'авто: beads');
+  assert.equal(bd('bd version 1.4.0 (Homebrew)').ok, true);
+  assert.equal(bd('bd version 2.0.1').ok, true);
+  for (const out of [null, 'bd version 1.3.9 (abc)', 'bd version 0.60.0']) {
+    const c = bd(out);
+    assert.deepEqual([c.ok, c.critical], [false, true], String(out));
+    assert.match(c.detail, /brew install beads/);
+  }
+  assert.match(bd('bd version 1.3.9 (abc)').detail, /1\.3\.9/);
+});

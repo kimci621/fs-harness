@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { mark, upStatus } from '../src/alive.js';
-import { putJob, patchJob } from '../src/auto-queue.js';
+import { claimJob, failJob, nextJob, putJob, patchJob, releaseJobs } from '../src/auto-queue.js';
 import { cmdUp } from '../src/commands/up.js';
 import { cmdWatchDaemon, serviceText } from '../src/commands/watch.js';
 
@@ -61,6 +61,26 @@ test('status: очередь, застрявшие дела и PAUSE', () => rig
   const res = see(T0 + MIN, { paused: () => true });
   assert.deepEqual(res.lines.slice(-2), ['Очередь: ждут 2, из них не выходит 1', '⏸ Поднят PAUSE: новые дела не берутся. Снять: fsh auto resume']);
   assert.deepEqual(res.stuck, [{ key: 'b', error: 'красный тест' }]);
+}));
+
+test('status: видно, что в работе и сколько, что брошено, что ждёт владельца и где смотреть всё', () => rig(({ root, up, see }) => {
+  up();
+  const put = (key, title) => putJob(root, { key, kind: 'mr', lane: 'mr', iid: Number(key), title }, { now: T0 });
+  const take = () => claimJob(root, nextJob(root, 'mr', { now: T0 }), { now: T0 });
+  put('1', '!1 Кнопка');
+  take();
+  releaseJobs(root, { now: T0 });
+  put('2', '!2 Форма');
+  claimJob(root, { key: '2' }, { now: T0 });
+  put('3', '!3 Вопрос');
+  failJob(root, claimJob(root, { key: '3' }, { now: T0 }), { code: 'waiting_owner', message: 'жду ответа', postpone: true, retry_after: 3600 }, { now: T0 });
+  const { lines } = see(T0 + 12 * MIN);
+  assert.deepEqual(lines.slice(4), [
+    `Все дела: bd -C ${path.join(root, 'beads')} list`,
+    '🔧 !2 Форма: в работе 12 мин',
+    '💀 !1 Кнопка: брошено, процесс умер, возьму заново',
+    'Очередь: ждут 2, из них твоего ответа 1',
+  ]);
 }));
 
 test('up записывает, кого поднял; watch ставит отметку на каждом круге', async () => {

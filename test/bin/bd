@@ -1,0 +1,73 @@
+#!/usr/bin/env node
+// Подмена beads для тестов: те же команды и коды выхода, но файл вместо базы. Настоящий bd отвечает 0,3 с,
+// на сотнях вызовов это минуты. Что подмена не врёт, проверяет test/beads.test.js: набор один на обоих.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+
+const text = { type: 'string' };
+const flag = { type: 'boolean' };
+const { values: o, positionals: [cmd, arg] } = parseArgs({
+  allowPositionals: true,
+  options: {
+    directory: { ...text, short: 'C' }, actor: text, json: flag, all: flag, limit: text, id: text, labels: text, 'set-labels': text, description: { ...text, short: 'd' },
+    metadata: text, defer: text, status: text, title: text, 'if-revision': text, 'older-than': text, force: flag,
+    prefix: text, 'non-interactive': flag, 'skip-agents': flag, 'skip-hooks': flag, stealth: flag, quiet: flag,
+  },
+});
+const file = path.join(o.directory ?? '.', '.beads', 'fake.json');
+const die = (message, { code = 1, to = console.error } = {}) => { to(JSON.stringify({ error: message })); process.exit(code); };
+const print = (value) => console.log(JSON.stringify(value));
+if (cmd === 'version') { console.log('bd version 1.4.0 (подмена)'); process.exit(0); }
+if (cmd === 'init') {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, '{}');
+  process.exit(0);
+}
+if (!existsSync(file)) die('no beads database found');
+const all = JSON.parse(readFileSync(file, 'utf8'));
+const save = () => writeFileSync(file, JSON.stringify(all));
+const iso = () => new Date().toISOString();
+const list = (s) => (s ? s.split(',').sort() : undefined);
+
+function change(bead) {
+  if (o.title !== undefined) bead.title = o.title;
+  if (o.description !== undefined) bead.description = o.description;
+  if (o.metadata !== undefined) bead.metadata = { ...bead.metadata, ...JSON.parse(o.metadata) };
+  if (o['set-labels'] !== undefined) bead.labels = list(o['set-labels']);
+  if (o.defer === '') delete bead.defer_until;
+  else if (o.defer !== undefined) Object.assign(bead, { defer_until: o.defer.replace(/\.\d+Z$/, 'Z'), status: 'deferred' });
+  if (o.status !== undefined) bead.status = o.status;
+  if (bead.status === 'closed') bead.closed_at ??= iso();
+  else delete bead.closed_at;
+  bead.revision = String(Number(bead.revision ?? 0) + 1);
+  return bead;
+}
+
+if (cmd === 'list') print(Object.values(all).map(({ revision, ...bead }) => bead));
+else if (cmd === 'create') {
+  const id = o.id ?? `fsh-${Object.keys(all).length}`;
+  if (all[id]) die(`${id} already exists; use bd update`, { to: console.log });
+  all[id] = change({ id, title: arg, status: 'open', created_at: iso(), labels: list(o.labels) });
+  save();
+  print(all[id]);
+} else if (cmd === 'import') {
+  for (const line of readFileSync(arg, 'utf8').split('\n').filter(Boolean)) {
+    const bead = JSON.parse(line);
+    all[bead.id] = { ...all[bead.id], ...bead, revision: '1' };
+  }
+  save();
+} else if (cmd === 'gc') {
+  const edge = Date.now() - Number(o['older-than']) * 86_400_000;
+  for (const bead of Object.values(all)) if (bead.closed_at && Date.parse(bead.closed_at) < edge) delete all[bead.id];
+  save();
+} else if (['show', 'update', 'close'].includes(cmd)) {
+  if (!all[arg]) die('no issues found matching the provided IDs');
+  if (cmd !== 'show') {
+    if (o['if-revision'] !== undefined && o['if-revision'] !== all[arg].revision) die('revision mismatch', { code: 13 });
+    if (cmd === 'close') o.status = 'closed';
+    change(all[arg]);
+    save();
+  }
+  print([all[arg]]);
+} else die(`подмена bd не знает команду ${cmd}`);

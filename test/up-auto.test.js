@@ -403,3 +403,19 @@ test('up --auto: нет ключа — предупреждение, но зап
   assert.match(logs.join('\n'), /нет ключа mattermost/);
   assert.match(logs.join('\n'), /нет ключа jira/);
 });
+
+test('up --auto готовит базу дел до старта процессов; нет bd - не стартует ничего', () => {
+  const order = [];
+  const up = (opts, prepare) => cmdUp(opts, {
+    env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null, argv: ['node', 'fsh'], onSignal: () => {}, log: () => {}, prepare,
+    spawn: (node, args) => { order.push(args[1]); return Object.assign(new EventEmitter(), { pid: 1, exitCode: null, signalCode: null, kill() {} }); },
+  });
+  up({ auto: true }, () => { order.push('база'); return { moved: 0 }; });
+  assert.deepEqual(order.splice(0), ['база', 'bot', 'watch', 'mentions']);
+  up({}, () => order.push('база'));
+  assert.deepEqual(order.splice(0), ['bot', 'watch'], 'без --auto база дел не нужна');
+  up({ auto: true, dryRun: true }, () => order.push('база'));
+  assert.deepEqual(order, [], '--dry-run ничего не создаёт');
+  assert.throws(() => up({ auto: true }, () => { throw Object.assign(new Error('Нет программы bd'), { code: 'bd_missing' }); }), { code: 'bd_missing' });
+  assert.deepEqual(order, []);
+});

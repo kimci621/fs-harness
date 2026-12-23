@@ -110,6 +110,8 @@ export function cmdUp(opts = {}, deps = {}) {
     probeMentions,
     // Отметка для fsh up status: кого запустили и когда.
     beat = () => {},
+    // База дел автономного режима: детям она нужна уже готовой.
+    prepare = () => ({ moved: 0 }),
   } = deps;
 
   const delays = delaysFromSeconds(restartBackoffSeconds);
@@ -144,6 +146,11 @@ export function cmdUp(opts = {}, deps = {}) {
   // --dry-run: владелец перед отъездом смотрит, что соберётся. Список процессов берётся тот же,
   // что и у настоящего запуска, иначе проверка врала бы.
   if (opts.dryRun) return dryRunReport({ opts, commandList, mentions, delays, stateRoot, isPausedImpl, log, probeMentions });
+
+  if (opts.auto) {
+    const { moved } = prepare();
+    if (moved) log(`fsh up: дела прежней очереди перенесены в beads: ${moved}.`);
+  }
 
   const [node, script] = argv;
   const start = (args) => spawn(node, [script, ...args], { env: childEnv, stdio: 'inherit' });

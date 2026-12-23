@@ -62,6 +62,8 @@ export function autoWork(stateRoot, { from, to }) {
   const failing = waiting.filter((j) => j.attempts > 0);
   for (const j of failing.slice(0, MAX)) out.push(`Не выходит (${j.attempts}): ${name(j)} - ${oneLine(j.error?.message)}. Снова ${hhmm(j.next_at)}`);
   if (failing.length > MAX) out.push(`Не выходит ещё у ${failing.length - MAX} дел: fsh up status`);
+  const running = jobs.filter((j) => j.status === 'work');
+  if (running.length) out.push(`Сейчас в работе: ${list(running.map(name))}`);
   const rest = waiting.length - limited.length - failing.filter((j) => !limited.includes(j)).length;
   if (rest > 0) out.push(`В очереди ещё: ${rest}`);
 
