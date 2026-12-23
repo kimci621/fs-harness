@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -237,6 +237,7 @@ async function provideDeps(strategy, project, dir, onEvent) {
         if (strategy === 'link' && name !== 'vendor') symlinkSync(src, dest);
         else await execFileAsync('cp', ['-Rc', src, dest]);
       }
+      await postinstall(dir);
     }
     return { available: true, strategy };
   } catch (err) {
@@ -245,6 +246,15 @@ async function provideDeps(strategy, project, dir, onEvent) {
     onEvent(`⚠ Зависимости не перенесены (${strategy}): ${reason}. Линт и тесты агенту будут запрещены.`);
     return { available: false, strategy, reason };
   }
+}
+
+// npm ci сам зовёт postinstall, копия node_modules - нет. Без него во фронтенде нет .nuxt/tsconfig.json, и тесты падают.
+async function postinstall(dir) {
+  const file = path.join(dir, 'package.json');
+  if (!existsSync(path.join(dir, 'node_modules')) || !existsSync(file) || !JSON.parse(readFileSync(file, 'utf8')).scripts?.postinstall) return;
+  await execFileAsync('npm', ['run', 'postinstall'], { cwd: dir, maxBuffer: GIT_MAX_BUFFER, timeout: 5 * 60_000 }).catch((err) => {
+    throw new Error(`postinstall не прошёл: ${String(err.stderr || err.message).trim()}`);
+  });
 }
 
 // Зависимости годны, только если lock-файлы ветки совпали с основным чекаутом.

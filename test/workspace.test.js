@@ -100,6 +100,36 @@ test('PHP-проект: vendor копией, а не ссылкой; чужой 
   ws.cleanup(false);
 });
 
+test('зависимости скопированы без npm ci: postinstall проекта запускаем сами, его провал закрывает проверки', async () => {
+  const nuxt = path.join(root, 'nuxt');
+  git(['init', '--bare', '-b', 'main', path.join(root, 'nuxt.git')], root);
+  git(['clone', path.join(root, 'nuxt.git'), nuxt], root);
+  const commit = (postinstall) => {
+    writeFileSync(path.join(nuxt, 'package.json'), JSON.stringify({ name: 'n', scripts: { postinstall } }));
+    writeFileSync(path.join(nuxt, '.gitignore'), 'node_modules\n.gen\n');
+    git(['add', 'package.json', '.gitignore'], nuxt);
+    git(['commit', '-m', postinstall], nuxt);
+    git(['push', 'origin', 'HEAD:main'], nuxt);
+  };
+  commit('mkdir -p .gen && echo готово > .gen/tsconfig.json');
+  mkdirSync(path.join(nuxt, 'node_modules'));
+  const take = (strategy, onEvent) => acquireWorkspace({ mode: 'ephemeral-worktree', action: 'conflict', project: nuxt, ref: 'main', key: strategy, root: wtRoot, deps: { strategy }, onEvent });
+  for (const strategy of ['clone', 'link']) {
+    const ws = await take(strategy);
+    assert.ok(existsSync(path.join(ws.dir, '.gen', 'tsconfig.json')), strategy);
+    assert.equal(ws.deps.available, true);
+    ws.cleanup(false);
+  }
+  assert.equal(existsSync(path.join(nuxt, '.gen')), false, 'основной чекаут не трогаем');
+
+  commit('echo "модуль не найден" >&2; exit 3');
+  const events = [];
+  const ws = await take('clone', (t) => events.push(t));
+  assert.equal(ws.deps.available, false);
+  assert.match(events.join('\n'), /postinstall/);
+  ws.cleanup(false);
+});
+
 test('deps strategy none: зависимости не переносятся и это не ошибка', async () => {
   const ws = await acquireWorkspace({
     mode: 'ephemeral-worktree', action: 'conflict', project, ref: 'main', key: '9',

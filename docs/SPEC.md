@@ -67,7 +67,7 @@ CLI-обёртка над `glab` для повседневной работы с
 
 1. Резолв MR, `git fetch origin <source> <target>` в `projectDir` из конфига.
 2. `git merge-tree --write-tree --name-only --no-messages origin/<target> origin/<source>`: exit 1 → конфликт, exit 0 → чисто. Первая строка stdout — OID дерева, отбрасывается; остальные строки — конфликтующие файлы. Нет конфликта → сообщить и выйти. Поле `has_conflicts` из GitLab не используется: при `unchecked` оно врёт.
-3. Временный worktree: `~/.local/state/fs-harness/worktrees/<проект>/conflict-<iid>-<ts>` (рут вне репозитория проекта), внутри — ветка `fs-harness/conflict-<iid>-<ts>`. `node_modules` и `vendor` переносятся клоном (`cp -Rc`); если `package-lock.json` или `composer.lock` ветки разошёлся с чекаутом, `deps_available: false` и промпт честно говорит агенту, что линта и тестов у него нет.
+3. Временный worktree: `~/.local/state/fs-harness/worktrees/<проект>/conflict-<iid>-<ts>` (рут вне репозитория проекта), внутри — ветка `fs-harness/conflict-<iid>-<ts>`. `node_modules` и `vendor` переносятся клоном (`cp -Rc`), после него fsh сам зовёт `postinstall` проекта (у фронтенда это `nuxt prepare`, без него нет `.nuxt/tsconfig.json`); если `package-lock.json` или `composer.lock` ветки разошёлся с чекаутом, `deps_available: false` и промпт честно говорит агенту, что линта и тестов у него нет.
 4. Агент (профиль из конфига, headless `-p`, промпт в stdin) работает **только внутри worktree**, cwd = worktree. Промпт (утверждён):
    - данные MR: номер, URL, ветки `source→target`, worktree уже готов, список конфликтующих файлов;
    - шаги: `git merge origin/<target>`, решить конфликты вручную, сохраняя функциональность обеих веток (приоритет равный), запрещены «взять всё ours/theirs» и force-push;

@@ -579,7 +579,8 @@ export async function acquireWorkspace({mode, project, ref, baseRef, key, onEven
 сравнением `git hash-object package-lock.json` worktree и основного чекаута: разошлось →
 `deps_available: false`, флаг уходит в промпт и в payload судьи. Альтернативы в конфиге:
 `deps.strategy: 'link'` (симлинк, быстрее, но общий кэш) и `'install'` (`npm ci --prefer-offline`).
-`.nuxt` не переносим - он генерируемый и ветко-зависимый.
+`.nuxt` не переносим - он генерируемый и ветко-зависимый. Собирает его `postinstall` проекта: `npm ci` зовёт его сам,
+после клона или симлинка зовём мы. Упал - `deps_available: false`, как при любом провале зависимостей.
 
 ### E. Судья
 
