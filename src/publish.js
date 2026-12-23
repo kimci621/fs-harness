@@ -49,7 +49,7 @@ async function targetFor(kind, ctx, m) {
     return resolveTarget('issue', ctx, m.issue);
   }
   if (m.mr == null || !m.source_branch) throw new CliError('В meta нет MR или ветки — публиковать нечего.', 1, 'run_not_publishable');
-  return { iid: m.mr, source_branch: m.source_branch, target_branch: m.target_branch, title: m.mr_title ?? '' };
+  return { iid: m.mr, source_branch: m.source_branch, target_branch: m.target_branch, title: m.mr_title ?? '', web_url: m.mr_url };
 }
 
 function dropExpiredWorktree(run) {
@@ -161,14 +161,14 @@ export async function publishRun(runId, deps = {}) {
   const ws = reopenRunWorkspace(m, a, { onEvent: say });
   const x = {
     ctx,
-    opts: { ...(deps.opts ?? {}), cfg: ctx.cfg, yes: true },
+    opts: { ...(deps.opts ?? {}), cfg: ctx.cfg, yes: true, fetchImpl },
     target,
     pre,
     ws,
     facts: { ...(m.facts ?? {}), head_sha: m.head_sha },
     verdict,
     run: { id: saved.id, dir: saved.dir },
-    report: readReport(saved, m.head_sha),
+    ...readReport(saved, m.head_sha),
     say,
     emit: () => {},
   };

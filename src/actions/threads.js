@@ -250,7 +250,7 @@ export const threadsAction = {
       report: mrReport(run),
     } : null),
 
-    async publish({ ctx, opts, target: mr, ws, facts, report, say }) {
+    async publish({ ctx, opts, target: mr, ws, facts, report, note, say }) {
       const { g, repo } = ctx;
       if (facts.commits_ahead > 0) {
         say(`⬆ Пушу в ${mr.source_branch}…`);
@@ -260,7 +260,7 @@ export const threadsAction = {
           throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');
         }
         say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
-        await postReport(mr, { ctx, opts, report, say });
+        await postReport(mr, { ctx, opts, report, note, say });
       } else {
         say('ℹ Правок в коде нет — пушить нечего, только ответы.');
       }

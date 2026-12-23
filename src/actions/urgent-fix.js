@@ -207,7 +207,7 @@ export const urgentFixAction = {
       report: mrReport(run),
     }),
 
-    async publish({ ctx, opts, pre, ws, facts, report, say }) {
+    async publish({ ctx, opts, pre, ws, facts, report, note, say }) {
       const { g, repo } = ctx;
       // Паузу проверяем ещё раз, у самого пуша: между precheck и этой строкой прошли агент,
       // кросс-ревью и судья — до получаса, и выключатель могли поднять как раз в это время.
@@ -232,7 +232,7 @@ export const urgentFixAction = {
         remove_source_branch: true,
       });
       say(`✅ MR !${mr.iid} → ${pre.target}: ${mr.web_url}`);
-      await postReport(mr, { ctx, opts, report, say });
+      await postReport(mr, { ctx, opts, report, note, say });
 
       // Честно про проверки: «проверено локально» при checksFact (нет node_modules, проверок
       // нет в конфиге) было бы враньём — там ничего не прогоняли.

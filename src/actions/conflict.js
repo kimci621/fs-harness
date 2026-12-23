@@ -300,7 +300,7 @@ export const conflictAction = {
     }),
 
     // Единственное место, где происходит push. Зовётся только после approve.
-    async publish({ ctx, opts, target: mr, ws, facts, report, say, signal }) {
+    async publish({ ctx, opts, target: mr, ws, facts, report, note = report, say, signal }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу в ${mr.source_branch}…`);
       await pushInTurn(ws, mr.source_branch, { signal });
@@ -310,7 +310,7 @@ export const conflictAction = {
       }
       say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
       // До сборки: упадёт она - следующая попытка работы не найдёт, и находки пропали бы.
-      if (report) await tellOwner(`MR !${mr.iid} ${mr.title}: ветку обновил. Нашло ревью, сам не правил:\n${mr.web_url}\n\n${report}`, { opts, say });
+      if (note) await tellOwner(`MR !${mr.iid} ${mr.title}: ветку обновил. Итог ревью:\n${mr.web_url}\n\n${note}`, { opts, say });
 
       // Пайплайн build жмёт fsh, не агент.
       const freshMR = await g.getMR(repo, mr.iid);

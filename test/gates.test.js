@@ -10,6 +10,7 @@ import { threadsAction } from '../src/actions/threads.js';
 import { urgentFixAction } from '../src/actions/urgent-fix.js';
 import { runAction, runActionCLI } from '../src/engine.js';
 import { redGates } from '../src/gates.js';
+import { publishRun } from '../src/publish.js';
 import { acquireWorkspace, makeGit } from '../src/workspace.js';
 
 let root;
@@ -489,4 +490,86 @@ test('починка CI и срочная правка в живом MR: отч�
     assert.ok(plan.work, 'чужой код ветки не чинят');
   }
   assert.equal(urgentFixAction.action.gates({ ...x, pre: { ...urgent, mr: null } }).work, undefined, 'в новой ветке весь код свой');
+});
+
+const crossOnly = { crossReview: true, cfg: { review: { minChangedLines: 1 } }, runCrossReview: async () => ({ ok: true, output: 'за рамками: старый баг' }), skill: () => assert.fail('сессия проверок') };
+
+test('проверки зелёные сразу, сессии не было: ответ кросс-ревью получает владелец, а не MR', async () => {
+  mrBranch('green-c', 'f.txt', 'f.txt');
+  mark('green-c');
+  const c = await mrRun(conflictAction, 'green-c', { ...crossOnly, agent: script('resolve-green', RESOLVE) });
+  mrBranch('green-t', 'green.txt', 'dev-green.txt');
+  mark('green-t');
+  const t = await mrRun(threadsAction, 'green-t', { ...crossOnly, agent: answer('green', 'готово') });
+  for (const { err, seen, tg } of [c, t]) {
+    assert.ifError(err);
+    assert.equal(tg.length, 1);
+    assert.match(tg[0], /!7[^]*старый баг/);
+    assert.ok(!seen.some((s) => s.startsWith('note')), 'коллегам сырой ответ не показываем');
+  }
+});
+
+// Агент тредов, которому на доигрывании делать уже нечего.
+const answerOnce = (name) => script(`once-${name}`, `f=$(cat | grep -o "[^ ]*replies.json" | head -1); [ -n "$f" ] || exit 0
+echo правка > ${name}.txt; git commit -qam правка; printf '[{"id":"aaa1","reply":"скриншоты в MR","resolve":false}]' > "$f"`);
+const limit = () => { throw Object.assign(new Error('лимит'), { code: 'agent_rate_limited' }); };
+
+test('сессию проверок прервали: после доигрывания без отчёта в MR не пушим, владельцу об этом говорим', async () => {
+  for (const [name, half] of [['cut-before', null], ['cut-after', 'половина']]) {
+    mrBranch(name, `${name}.txt`, `dev-${name}.txt`);
+    const agent = answerOnce(name);
+    const first = await mrRun(threadsAction, name, { agent, skill: ({ pass, report }) => { if (half) writeFileSync(report, half); pass(); limit(); } });
+    assert.equal(first.err.code, 'agent_rate_limited');
+    const { err, seen } = await mrRun(threadsAction, name, { agent, resumeOf: first.err.run, skill: ({ report }) => { writeFileSync(report, 'целиком'); return 'готово'; } });
+    assert.ifError(err);
+    assert.deepEqual(seen, ['judge', 'review', 'note !7: целиком', 'reply aaa1: скриншоты в MR'], name);
+  }
+
+  mrBranch('cut-owner', 'f.txt', 'f.txt');
+  const agent = script('resolve-once', `[ -f .git ] && grep -q обе f.txt || { ${RESOLVE}; }`);
+  const first = await mrRun(conflictAction, 'cut-owner', { agent, skill: ({ pass }) => { pass(); limit(); } });
+  const { err, seen, tg } = await mrRun(conflictAction, 'cut-owner', { agent, resumeOf: first.err.run, skill: () => assert.fail('из-за сообщения владельцу push не держим') });
+  assert.ifError(err);
+  assert.deepEqual(seen, ['judge']);
+  assert.match(tg[0], /!7[^]*отчёта не оставили/);
+});
+
+test('конфликт: код поменялся после отчёта - вторую сессию ради него не зовём, владелец видит, про какой он коммит', async () => {
+  mrBranch('opt', 'f.txt', 'f.txt');
+  let about;
+  const { err, seen, tg } = await mrRun(conflictAction, 'opt', {
+    agent: script('resolve-opt', `if grep -q проверок f.txt; then echo ещё >> f.txt; git commit -qam доделка; else ${RESOLVE}; fi`),
+    judge: (n) => (n === 2 ? { ...verdict, decision: 'revise' } : verdict),
+    skill: ({ cwd, pass, report }) => {
+      put(cwd, 'f.txt', 'обе, от проверок\n');
+      git(['commit', '-qam', 'от проверок'], cwd);
+      about = git(['rev-parse', 'HEAD'], cwd).slice(0, 8);
+      writeFileSync(report, 'BCC без телефона');
+      pass();
+      return 'готово';
+    },
+  });
+  assert.ifError(err);
+  assert.deepEqual(seen, ['judge', 'review', 'judge', 'judge']);
+  assert.match(tg[0], new RegExp(`${about}[^]*BCC без телефона`));
+});
+
+test('отчёт с локальными путями в MR не попадает и через fsh publish: его получает владелец', async () => {
+  mrBranch('leak', 'leak.txt', 'dev-leak.txt');
+  const first = await mrRun(threadsAction, 'leak', { agent: answer('leak', 'готово'), skill: ({ pass, report }) => { pass(); writeFileSync(report, `Дифф: ${homedir()}/x`); return 'готово'; } });
+  assert.equal(first.err.code, 'gates_red');
+  const [notes, tg] = [[], []];
+  const { CLAUDECODE } = process.env;
+  delete process.env.CLAUDECODE;
+  try {
+    await publishRun(first.err.run, {
+      ctx: { repo: 'r/r', cfg: { telegram: { chat_id: '1', bot_token: 't' } }, g: { createNote: async (_r, _i, b) => { notes.push(b); }, replyDiscussion: async () => ({ id: 2 }) } },
+      find: () => threadsAction, runsDir: path.join(root, 'runs'), notify: false,
+      fetchImpl: async (_u, { body }) => { tg.push(JSON.parse(body).text); return { ok: true }; },
+    });
+  } finally {
+    if (CLAUDECODE !== undefined) process.env.CLAUDECODE = CLAUDECODE;
+  }
+  assert.deepEqual(notes, []);
+  assert.match(tg[0], /https:\/\/gl\/7[^]*Дифф: /);
 });

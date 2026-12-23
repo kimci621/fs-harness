@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { runSkill } from './skill-run.js';
@@ -79,20 +79,30 @@ export const ownerReport = (run) => ({
   optional: true, // из-за сообщения владельцу push не держим
 });
 
-// Сессия отработала. Рядом с отчётом пишем коммит: судья ещё может вернуть код агенту.
-export function stampReport(run, report, sha, round) {
-  if (report.optional && !text(report.path)) writeFileSync(report.path, `Проверки прошли, но отчёта не оставили. Их ответ: ${path.join(run.dir, `gates-${round}-answer.txt`)}`);
-  writeFileSync(`${report.path}.sha`, sha);
+// Рядом с отчётом - коммит, про который он. Перед сессией ставим пустой: прервут её - отчёт ещё не готов.
+const stampPath = (run) => `${reportPath(run)}.sha`;
+export const stampReport = (run, sha) => writeFileSync(stampPath(run), sha);
+
+// Что отдать людям после push. report можно показать коллегам в MR, note - только владельцу.
+export function readReport(run, sha) {
+  const body = text(reportPath(run));
+  const about = text(stampPath(run));
+  if (body && about !== sha) return { note: `${about ? `Отчёт про коммит ${about.slice(0, 8)}, потом код ещё менялся.` : 'Сессию проверок прервали, отчёт может быть неполным.'}\n\n${body}` };
+  if (body) return body.includes(homedir()) ? { note: body } : { report: body };
+  const answer = readdirSync(run.dir).filter((f) => /^gates-\d+-answer\.txt$/.test(f)).sort().at(-1);
+  const review = text(path.join(run.dir, 'cross-review.txt'));
+  const note = [
+    existsSync(stampPath(run)) && `Проверки прошли, но отчёта не оставили. ${answer ? `Их ответ: ${path.join(run.dir, answer)}` : 'Сессию прервали.'}`,
+    review && `Ответ кросс-ревью, его находки никто не разбирал:\n${review}`,
+  ].filter(Boolean).join('\n\n');
+  return note ? { note } : {};
 }
 
-export const readReport = (run, sha) => (text(`${reportPath(run)}.sha`) === sha ? text(reportPath(run)) : '') || null;
-
-// Что не так с отчётом. Пока сессии проверок не было, он и не нужен.
+// Что не так с отчётом для MR. Пока сессии проверок не было, он и не нужен.
 export function redReport(run, report, sha) {
-  if (!existsSync(`${report.path}.sha`)) return [];
-  const body = readReport(run, sha);
-  if (!body) return [`Нет файла ${report.path} про последний коммит. ${report.what}`];
-  return !report.optional && body.includes(homedir()) ? [`В ${report.path} есть локальные пути. ${report.what}`] : [];
+  if (report.optional || !existsSync(stampPath(run))) return [];
+  if (text(stampPath(run)) !== sha || !text(report.path)) return [`Нет файла ${report.path} про последний коммит. ${report.what}`];
+  return readReport(run, sha).report ? [] : [`В ${report.path} есть локальные пути. ${report.what}`];
 }
 
 // После push работа уже в origin: сбой доставки её не отменяет, но и отчёт не должен пропасть.
@@ -103,7 +113,8 @@ export async function tellOwner(message, { opts, say }) {
     .catch((err) => say(`⚠ Владельцу не ушло (${err.message}):\n${message}`));
 }
 
-export async function postReport(mr, { ctx: { g, repo }, opts, report, say }) {
+export async function postReport(mr, { ctx: { g, repo }, opts, report, note, say }) {
+  if (note) await tellOwner(`MR !${mr.iid}: итог проверок в комментарий не отправил, посмотри сам. ${mr.web_url}\n\n${note}`, { opts, say });
   if (!report) return;
   try {
     await g.createNote(repo, mr.iid, report);

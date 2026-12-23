@@ -409,6 +409,7 @@ export function runAction(spec, ctx, input, opts = {}) {
         base_sha: ws.baseSha,
         pre: slimPre(x.pre),
         judge: { role: a.judge.role, profile: opts.judgeProfile ?? null },
+        ...(a.target === 'mr' ? { mr_title: x.target.title, mr_url: x.target.web_url } : {}),
         ...(x.pre.meta ?? {}),
       };
       saveArtifact(runDir, 'meta.json', meta);
@@ -558,14 +559,15 @@ export function runAction(spec, ctx, input, opts = {}) {
         throw new CliError(`Проверки перед push не пройдены за ${GATE_ROUNDS} захода, ничего не запушено. Worktree сохранён: ${ws.dir}\n${red.join('\n')}`, 1, 'gates_red');
       }
       x.say(`🚧 Push не пускают проверки (${round}/${GATE_ROUNDS}), прохожу их.`);
+      if (plan.report) stampReport(runDir, '');
       const said = await fixGates(ws, plan, red, { signal: ac.signal, run: opts.runSkillImpl });
       saveArtifact(runDir, `gates-${round}-answer.txt`, said);
       const before = x.facts.head_sha + x.extra; // extra - то, что уйдёт людям: ответы в треды
       await collect(x);
-      if (plan.report) stampReport(runDir, plan.report, x.facts.head_sha, round);
+      if (plan.report) stampReport(runDir, x.facts.head_sha);
       if (x.facts.head_sha + x.extra !== before) verdict = await accept(x);
     }
-    x.report = readReport(runDir, x.facts.head_sha); // его отдаёт людям publish
+    Object.assign(x, readReport(runDir, x.facts.head_sha)); // report и note отдаёт людям publish
     return verdict;
   }
 

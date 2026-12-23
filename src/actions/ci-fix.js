@@ -337,7 +337,7 @@ export const ciFixAction = {
       report: mrReport(run),
     } : null),
 
-    async publish({ ctx, opts, target: mr, pre, ws, facts, report, say }) {
+    async publish({ ctx, opts, target: mr, pre, ws, facts, report, note, say }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу фикс в ${mr.source_branch}…`);
       ws.git(['push', 'origin', `HEAD:${mr.source_branch}`], ws.dir);
@@ -347,7 +347,7 @@ export const ciFixAction = {
         throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');
       }
       say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
-      await postReport(mr, { ctx, opts, report, say });
+      await postReport(mr, { ctx, opts, report, note, say });
 
       const freshMR = await g.getMR(repo, mr.iid);
       const pipeline = await ensureMRPipeline(g, repo, freshMR || mr);
