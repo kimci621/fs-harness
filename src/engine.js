@@ -403,14 +403,15 @@ export function runAction(spec, ctx, input, opts = {}) {
         state: 'running',
         pid: process.pid,
         isolation: a.isolation,
-        worktree: ws.dir,
-        branch: ws.branch,
         base: ws.base,
         base_sha: ws.baseSha,
         pre: slimPre(x.pre),
         judge: { role: a.judge.role, profile: opts.judgeProfile ?? null },
         ...(a.target === 'mr' ? { mr_title: x.target.title, mr_url: x.target.web_url } : {}),
         ...(x.pre.meta ?? {}),
+        // Последними: по ним доигрывание возвращается к работе рана, а уборка удаляет ветку.
+        worktree: ws.dir,
+        branch: ws.branch,
       };
       saveArtifact(runDir, 'meta.json', meta);
       x.phase('prompt', 'done', rendered.source);

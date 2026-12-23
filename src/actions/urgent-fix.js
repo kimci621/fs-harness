@@ -149,7 +149,7 @@ export const urgentFixAction = {
         postUrl: await permalink(ctx, post.id, post.channel_id),
         // Worktree от ветки MR, если она есть, иначе от свежего origin/<target>.
         workspace: { project: projectDir, ref: mr ? mr.source_branch : target, refs: [mr ? mr.source_branch : target], key: intent.taskKey ?? post.id.slice(0, 8) },
-        meta: { repo: ctx.repo, issue: intent.taskKey ?? null, mr: mr?.iid ?? null, target_branch: target, branch, project_dir: projectDir, post_id: post.id },
+        meta: { repo: ctx.repo, issue: intent.taskKey ?? null, mr: mr?.iid ?? null, target_branch: target, project_dir: projectDir, post_id: post.id },
       };
     },
 

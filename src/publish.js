@@ -151,7 +151,7 @@ export async function publishRun(runId, deps = {}) {
 
   if (dryRun) {
     return {
-      ok: true, dry_run: true, run: runId, action: m.action, worktree: m.worktree, branch: m.branch,
+      ok: true, dry_run: true, run: runId, action: m.action, worktree: m.worktree, branch: pre.branch ?? m.branch,
       target: target?.iid ? `!${target.iid}` : target?.key ?? null,
       verdict: { decision: verdict.decision, confidence: verdict.confidence },
       pre_source: m.pre ? 'meta' : 'reconstructed',

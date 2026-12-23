@@ -137,11 +137,11 @@ test('ветка из origin: засчитывается и старая отм�
 });
 
 const verdict = { decision: 'approve', confidence: 0.9, summary: 'ок', findings: [], checks: [], next: { action: 'push', hint: '' } };
-function autoRun(seen, over = {}, bin = 'echo') {
+function autoRun(seen, over = {}, bin = 'echo', meta = {}) {
   const action = {
     title: 'тест', target: 'none', writes: true, isolation: 'ephemeral-worktree', prompt: 'gates-test',
     agent: { default: 'echo' }, judge: { gate: 'pre-push', role: 'acceptance' },
-    precheck: () => ({ projectDir: project, workspace: { project, ref: 'feature/FIT-1', key: 'run' } }),
+    precheck: () => ({ projectDir: project, workspace: { project, ref: 'feature/FIT-1', key: 'run' }, meta }),
     context: ({ ws }) => ({ where: ws.dir }),
     goal: () => 'гейты',
     verify: ({ ws }) => ({ head_sha: makeGit(ws.dir)(['rev-parse', 'HEAD']), diff: 'diff' }),
@@ -572,4 +572,35 @@ test('отчёт с локальными путями в MR не попадае�
   }
   assert.deepEqual(notes, []);
   assert.match(tg[0], /https:\/\/gl\/7[^]*Дифф: /);
+});
+
+test('срочная правка в живом MR: доигрывание не трогает одноимённую ветку владельца и пушит только работу рана', async () => {
+  mrBranch('own', 'own.txt', 'dev-own.txt');
+  mark('own');
+  // Незапушенный коммит владельца в его локальной ветке задачи.
+  const mine = path.join(root, 'own-wip');
+  git(['fetch', '-q', 'origin'], project);
+  git(['worktree', 'add', '-q', '-b', 'own', mine, 'origin/own'], project);
+  git(['commit', '-q', '--allow-empty', '-m', 'не готово'], mine);
+  const wip = git(['rev-parse', 'HEAD'], mine);
+  git(['worktree', 'remove', '--force', mine], project);
+
+  const mr = { iid: 7, title: 't', web_url: 'https://gl/7', source_branch: 'own', target_branch: 'dev', author: { username: 'me' } };
+  const o = {
+    agent: script('fix-own', 'cat > /dev/null; [ "$(git log -1 --format=%s)" = правка ] || { echo правка > own.txt; git commit -qam правка; }'),
+    cfg: { branchPattern: 'own', targetBranch: 'dev' }, g: { listOpenMRs: async () => [mr] }, isPaused: () => false,
+    runCrossReview: async () => ({ ok: false, skipped: 'нет opencode' }), skill: () => assert.fail('сессия проверок'),
+  };
+  const first = await mrRun(urgentFixAction, 'own', { ...o, post: { id: 'post12345', channel_id: 'c', message: 'упало' }, intent: { taskKey: 'FIT-9' }, judge: () => { throw Object.assign(new Error('usage limit reached'), { code: 'judge_rate_limited' }); } });
+  assert.equal(first.err.code, 'judge_rate_limited');
+  const { err } = await mrRun(urgentFixAction, 'own', { ...o, resumeOf: first.err.run });
+  assert.ifError(err);
+  assert.equal(git(['log', '-1', '--format=%s', 'own'], path.join(root, 'origin.git')), 'правка');
+  assert.equal(git(['rev-parse', 'refs/heads/own'], project), wip, 'ветка владельца цела и после уборки worktree');
+});
+
+test('в meta рана ветка всегда от worktree: по ней его убирают, чужую так можно удалить', async () => {
+  const run = autoRun([], { gates: undefined, noJudge: true }, 'echo', { branch: 'feature/FIT-1' });
+  await run.result;
+  assert.match(JSON.parse(readFileSync(path.join(root, 'runs', run.id, 'meta.json'), 'utf8')).branch, /^fs-harness\//);
 });

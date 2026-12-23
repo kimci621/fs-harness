@@ -68,7 +68,7 @@ export const implementAction = {
         status,
         passport: opts.passport ?? '',
         workspace: { project: projectDir, ref: target, refs: [target], key: issue.key },
-        meta: { repo: ctx.repo, issue: issue.key, status, target_branch: target, branch, project_dir: projectDir },
+        meta: { repo: ctx.repo, issue: issue.key, status, target_branch: target, project_dir: projectDir },
       };
     },
 

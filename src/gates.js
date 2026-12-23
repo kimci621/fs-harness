@@ -90,10 +90,11 @@ export function readReport(run, sha) {
   if (body && about !== sha) return { note: `${about ? `Отчёт про коммит ${about.slice(0, 8)}, потом код ещё менялся.` : 'Сессию проверок прервали, отчёт может быть неполным.'}\n\n${body}` };
   if (body) return body.includes(homedir()) ? { note: body } : { report: body };
   const answer = readdirSync(run.dir).filter((f) => /^gates-\d+-answer\.txt$/.test(f)).sort().at(-1);
-  const review = text(path.join(run.dir, 'cross-review.txt'));
+  const cross = path.join(run.dir, 'cross-review.txt');
+  const review = text(cross);
   const note = [
     existsSync(stampPath(run)) && `Проверки прошли, но отчёта не оставили. ${answer ? `Их ответ: ${path.join(run.dir, answer)}` : 'Сессию прервали.'}`,
-    review && `Ответ кросс-ревью, его находки никто не разбирал:\n${review}`,
+    review && `Ответ кросс-ревью, его находки никто не разбирал. Целиком: ${cross}\n${review}`,
   ].filter(Boolean).join('\n\n');
   return note ? { note } : {};
 }
