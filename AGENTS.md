@@ -58,7 +58,7 @@ src/auto-digest.js      работа очереди для дайджеста
 src/epics.js            fsh epic (epics.json) и дело epic: мерж одобренных MR в ветку эпика, закрытие вошедших в сборку
 src/asks.js             вопросы владельцу (asks/): файл на вопрос, кнопки в Telegram, срок и вариант по умолчанию
 src/commands/question.js fsh question: спросить владельца и дождаться ответа
-src/gates.js            проверки владельца перед push: хуки PreToolUse и pre-push репозитория; отказ чинит сессия Claude, отметок о ревью fsh не ставит; напоминание my-review без opencode пропускается
+src/gates.js            проверки владельца перед push: хуки PreToolUse и pre-push репозитория; отказ чинит сессия Claude, отметок о ревью fsh не ставит; напоминание my-review без opencode пропускается; отчёт сессии уходит в MR или владельцу
 src/limits.js           лимит провайдера: узнать по тексту, разобрать срок сброса, помнить между процессами
 src/skill-run.js        скилл владельца через claude -p, JSON из последней реплики
 src/alive.js            отметки процессов fsh up (alive/) и fsh up status
@@ -150,7 +150,7 @@ resolve target → precheck → (skip?) → context → isolate → plan? → pr
 | `prompt` | имя шаблона в `src/prompts/` |
 | `plan` | `{agent, prompt}` — необязательный планировщик до исполнителя; его текст уходит в `plan` |
 | `mechanical` | необязательно, `{run(x), left(x)}`: `run` делает работу без агента и отдаёт текст или `null`, `left` - промпт агенту, если после неё осталось что чинить (`conflict`: чистый мерж target) |
-| `gates(x)` | необязательно, только при `opts.gates` (автономный режим): `{branch, fresh, commands, files, about}` - что проверить хуками владельца перед push (см. `gates.js`) |
+| `gates(x)` | необязательно, только при `opts.gates` (автономный режим): `{branch, fresh, commands, files, about, work, report}` - что проверить хуками владельца перед push (см. `gates.js`); `work` - что сделал ран: чужое в ветке проверки не чинят; `report` - файл с итогом для людей, движок отдаёт его в `publish` и `result` полем `report` |
 | `judge` | `{gate: 'pre-push'\|'advisory'\|'none', role, maxRevise?}` |
 | `agent` | `{default}` — имя профиля из `agents` в конфиге, перебивается `--agent` |
 | `precheck(x)` | до изоляции: посчитать факты, решить `skip`, отдать описание workspace |

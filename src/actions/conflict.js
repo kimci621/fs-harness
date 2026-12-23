@@ -10,7 +10,7 @@ import { checksFact, runChecksInTurn } from '../checks.js';
 import { makeGit, WORKTREE_ROOT, GIT_MAX_BUFFER } from '../workspace.js';
 import { CliError } from '../errors.js';
 import { crossReviewStep, diffStat } from '../cross-review.js';
-import { pushInTurn } from '../gates.js';
+import { ownerReport, pushInTurn } from '../gates.js';
 
 // Что показать судье: дифф решения, а не мержа. base..HEAD на мерж-коммите — это все
 // коммиты target (живой случай: 188 коммитов, 13 тысяч строк), решение в них тонет и
@@ -288,8 +288,13 @@ export const conflictAction = {
       };
     },
 
-    // Мерж самого fsh своего кода не несёт, ревьюить нечего. Работу агента - как в threads и ci-fix.
-    gates: ({ target: mr, mechanical }) => (mechanical ? null : { branch: mr.source_branch, about: `MR: ${mr.web_url}, цель ${mr.target_branch}.` }),
+    // Простой мерж target своего кода не несёт, ревьюить нечего, даже если на красные проверки звали агента.
+    gates: ({ target: mr, facts, mechanical, run }) => (mechanical || facts.pure_merge ? null : {
+      branch: mr.source_branch,
+      about: `MR: ${mr.web_url}, цель ${mr.target_branch}.`,
+      work: `решение конфликтов с ${mr.target_branch} и починка того, что сломалось от этого мержа`,
+      report: ownerReport(run),
+    }),
 
     // Единственное место, где происходит push. Зовётся только после approve.
     async publish({ ctx, opts, target: mr, ws, facts, say, signal }) {
@@ -341,7 +346,7 @@ export const conflictAction = {
       plan.steps.forEach((s, i) => log(`   ${i + 1}. ${s}`));
     },
 
-    result({ target: mr, run, pre, facts, verdict, published, say }) {
+    result({ target: mr, run, pre, facts, verdict, published, report, say }) {
       say(pre.sync ? `✅ Ветка MR !${mr.iid} обновлена от ${mr.target_branch}, build успешен.` : `✅ Конфликт решён, MR !${mr.iid} обновлён, build успешен.`);
       return {
         ok: true,
@@ -352,6 +357,7 @@ export const conflictAction = {
         conflict_files: pre.conflictFiles,
         cross_review: facts.cross_review,
         sync: Boolean(pre.sync),
+        findings: report ?? null,
         judge: verdict
           ? { decision: verdict.decision, confidence: verdict.confidence, summary: verdict.summary, profile: verdict.meta.profile, cost: verdict.meta.cost }
           : { skipped: true },

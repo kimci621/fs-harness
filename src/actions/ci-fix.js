@@ -7,6 +7,7 @@ import { waitJob } from '../ui.js';
 import { jobJSON } from '../output.js';
 import { ACCEPTANCE_PATHSPECS, truncate } from '../judge/payload.js';
 import { checksFact, runChecksInTurn } from '../checks.js';
+import { mrReport, postReport } from '../gates.js';
 import { WORKTREE_ROOT } from '../workspace.js';
 import { CliError } from '../errors.js';
 import { classify } from '../classify.js';
@@ -329,9 +330,14 @@ export const ciFixAction = {
     },
 
     // Ветка уже в origin: перед push работает pre-push репозитория.
-    gates: ({ target: mr, facts }) => (facts.commits_ahead ? { branch: mr.source_branch, about: `MR: ${mr.web_url}, цель ${mr.target_branch}.` } : null),
+    gates: ({ target: mr, facts, ws, run }) => (facts.commits_ahead ? {
+      branch: mr.source_branch,
+      about: `MR: ${mr.web_url}, цель ${mr.target_branch}.`,
+      work: `починка упавших джоб CI, коммиты после ${ws.base}`,
+      report: mrReport(run),
+    } : null),
 
-    async publish({ ctx, opts, target: mr, pre, ws, facts, say }) {
+    async publish({ ctx, opts, target: mr, pre, ws, facts, report, say }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу фикс в ${mr.source_branch}…`);
       ws.git(['push', 'origin', `HEAD:${mr.source_branch}`], ws.dir);
@@ -341,6 +347,7 @@ export const ciFixAction = {
         throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');
       }
       say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
+      await postReport(ctx, mr.iid, report, say);
 
       const freshMR = await g.getMR(repo, mr.iid);
       const pipeline = await ensureMRPipeline(g, repo, freshMR || mr);

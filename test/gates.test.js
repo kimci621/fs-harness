@@ -4,7 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ciFixAction } from '../src/actions/ci-fix.js';
 import { conflictAction } from '../src/actions/conflict.js';
+import { threadsAction } from '../src/actions/threads.js';
+import { urgentFixAction } from '../src/actions/urgent-fix.js';
 import { runAction, runActionCLI } from '../src/engine.js';
 import { redGates } from '../src/gates.js';
 import { acquireWorkspace, makeGit } from '../src/workspace.js';
@@ -268,4 +271,121 @@ test('opencode недоступен: напоминание my-review push не 
   await gate(null);
   assert.deepEqual(asked, [], 'напоминание молчит - opencode не трогаем');
   ws.cleanup(false);
+});
+
+// Живой MR на ветке: агент - скрипт, сессия проверок - skill, судья всегда за.
+async function mrRun(action, branch, { agent, skill, checks = [], strategy = 'none', g = {} }) {
+  const seen = [];
+  const job = { id: 5, name: 'build_image', stage: 'build', status: 'success', web_url: 'u' };
+  const { CLAUDECODE } = process.env;
+  delete process.env.CLAUDECODE; // настоящий push идёт от человека, как из демона
+  try {
+    const res = await runActionCLI(action, { repo: 'r/r', g: {
+      getMR: async () => ({ iid: 7, title: 't', web_url: 'https://gl/7', sha: 'x', source_branch: branch, target_branch: 'dev', head_pipeline: null }),
+      createMRPipeline: async () => ({ id: 9, status: 'created', web_url: 'u' }), getPipeline: async () => ({ id: 9, status: 'success', web_url: 'u' }),
+      getJobs: async () => [job], getJob: async () => job, playJob: async () => job, retryJob: async () => job,
+      createNote: async (_r, iid, body) => { seen.push(`note !${iid}: ${body}`); return { id: 1 }; },
+      replyDiscussion: async (_r, _i, id, body) => { seen.push(`reply ${id}: ${body}`); return { id: 2 }; },
+      ...g,
+    } }, ['7'], {
+      agent: 'fixer', yes: true, asObject: true, sync: true, gates: true, projectDir: project, runsDir: path.join(root, 'runs'), costsRoot: root, home,
+      cfg: { agents: { fixer: { bin: agent } }, checks, workspace: { root: path.join(root, 'wt'), deps: { strategy } }, judge: { profiles: { fake: { provider: 'fake' } }, roles: { acceptance: ['fake'] } } },
+      makeProvider: async () => ({ name: 'fake', complete: async () => { seen.push('judge'); return { text: JSON.stringify(verdict), cost: 0 }; } }),
+      runSkillImpl: async (o) => { seen.push('review'); return skill({ ...o, pass: () => mark(git(['branch', '--show-current'], o.cwd)), report: o.prompt.match(/\S+gates-report\.md/)?.[0] }); },
+    });
+    assert.equal(git(['ls-remote', 'origin', `refs/heads/${branch}`], project).split(/\s/)[0], res.head_sha, 'запушено');
+    return { res, seen };
+  } finally {
+    if (CLAUDECODE !== undefined) process.env.CLAUDECODE = CLAUDECODE;
+  }
+}
+
+// Ветка name с правкой file и ушедший вперёд dev; ahead - что dev меняет сам.
+function mrBranch(name, file, ahead) {
+  const dir = path.join(root, `mate-${name}`);
+  git(['clone', '-q', path.join(root, 'origin.git'), dir], root);
+  git(['checkout', '-qb', name], dir);
+  put(dir, file, `${name}\n`);
+  git(['add', file], dir);
+  git(['commit', '-qm', name], dir);
+  git(['checkout', '-q', 'dev'], dir);
+  put(dir, ahead, `dev против ${name}\n`);
+  git(['add', ahead], dir);
+  git(['commit', '-qm', `dev: ${ahead}`], dir);
+  git(['push', '-q', 'origin', 'dev', name], dir);
+}
+
+test('ветку просто обновили от target: ревью не зовём, даже если проверки покраснели и агент ничего не поменял', async () => {
+  mrBranch('upd', 'upd.txt', 'dev-upd.txt');
+  mkdirSync(path.join(project, 'node_modules'));
+  try {
+    const { seen } = await mrRun(conflictAction, 'upd', { agent: script('idle', ':'), checks: ['false'], strategy: 'link', skill: () => assert.fail('ревью ветки') });
+    assert.deepEqual(seen, ['judge']);
+  } finally {
+    rmSync(path.join(project, 'node_modules'), { recursive: true });
+  }
+});
+
+test('конфликт: баги, которые были в ветке раньше, проверки не чинят, находки уходят владельцу, а не в MR', async () => {
+  mrBranch('old-bugs', 'f.txt', 'f.txt');
+  const { res, seen } = await mrRun(conflictAction, 'old-bugs', {
+    agent: script('resolve-old', 'git merge -q origin/dev; echo обе > f.txt; git add f.txt; git commit -qm merge'),
+    skill: ({ prompt, pass, report }) => {
+      assert.match(prompt, /решение конфликт/);
+      assert.match(prompt, /было в ветке раньше[^\n]*не правь/);
+      assert.doesNotMatch(prompt, /critical и high почини и закоммить в этой ветке, остальное/);
+      writeFileSync(report, 'BCC без телефона\n');
+      pass();
+      return 'готово';
+    },
+  });
+  assert.deepEqual(seen, ['judge', 'review']);
+  assert.equal(res.findings, 'BCC без телефона');
+
+  mrBranch('no-report', 'f.txt', 'f.txt');
+  const silent = await mrRun(conflictAction, 'no-report', {
+    agent: script('resolve-silent', 'git merge -q origin/dev; echo обе > f.txt; git add f.txt; git commit -qm merge'),
+    skill: ({ pass }) => { pass(); return 'готово'; },
+  });
+  assert.match(silent.res.findings, /отчёта не оставили.*gates-1-answer\.txt/, 'push идёт, но владелец знает, где искать');
+});
+
+test('треды: отчёт проверок уходит в MR до ответов, исправленный ответ судья видит снова', async () => {
+  mrBranch('thr', 'thr.txt', 'dev-thr.txt');
+  const thread = { id: 'aaa1', notes: [{ id: 1, resolvable: true, resolved: false, system: false, body: 'покажи обе темы', author: { username: 'rev' } }] };
+  let round = 0;
+  const { seen } = await mrRun(threadsAction, 'thr', {
+    g: { getDiscussions: async () => [thread], me: async () => ({ username: 'me' }) },
+    agent: script('answer', 'f=$(cat | grep -o "[^ ]*replies.json" | head -1)\necho правка > thr.txt; git commit -qam правка\nprintf \'[{"id":"aaa1","reply":"скриншотов пока нет","resolve":false}]\' > "$f"'),
+    skill: ({ prompt, pass, report }) => {
+      round++;
+      pass();
+      if (round === 1) return 'отчёт забыл';
+      assert.match(prompt, /Нет файла \S+gates-report\.md/);
+      writeFileSync(report, '## Скриншоты\n');
+      writeFileSync(prompt.match(/\S+replies\.json/)[0], '[{"id":"aaa1","reply":"снял обе темы","resolve":false}]');
+      return 'готово';
+    },
+  });
+  assert.deepEqual(seen, ['judge', 'review', 'review', 'judge', 'note !7: ## Скриншоты', 'reply aaa1: снял обе темы']);
+});
+
+test('починка CI и срочная правка в живом MR: отчёт проверок уходит в MR сразу после push', async () => {
+  const run = { id: 'r', dir: path.join(root, 'report-run') };
+  const mr = { iid: 7, title: 't', web_url: 'https://gl/7', source_branch: 'b', target_branch: 'dev' };
+  const calls = [];
+  const g = { createNote: async (_r, iid, body) => calls.push([iid, body]), getMR: async () => { throw new Error('дальше пайплайн'); } };
+  const ws = { dir: project, base: 'abc', git: ([cmd]) => (cmd === 'ls-remote' ? 'sha\tref' : '') };
+  const x = { ctx: { g, repo: 'r/r', mm: () => ({ post: async () => {} }) }, opts: { isPaused: () => false }, target: mr, ws, run, report: '## Скриншоты', facts: { head_sha: 'sha', commits_ahead: 1, checks: 'нет' }, say: () => {} };
+  const urgent = { branch: 'b', target: 'dev', mr, post: { channel_id: 'c', root_id: 'p' } };
+
+  await assert.rejects(ciFixAction.action.publish({ ...x, pre: { attempts: {}, failed: [] } }), /дальше пайплайн/);
+  await urgentFixAction.action.publish({ ...x, pre: urgent });
+  assert.deepEqual(calls, [[7, '## Скриншоты'], [7, '## Скриншоты']]);
+
+  for (const plan of [ciFixAction.action.gates({ ...x, pre: {} }), urgentFixAction.action.gates({ ...x, pre: urgent })]) {
+    assert.equal(plan.report.path, path.join(run.dir, 'gates-report.md'));
+    assert.ok(plan.work, 'чужой код ветки не чинят');
+  }
+  assert.equal(urgentFixAction.action.gates({ ...x, pre: { ...urgent, mr: null } }).work, undefined, 'в новой ветке весь код свой');
 });

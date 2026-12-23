@@ -4,6 +4,7 @@ import { expandHome } from '../config.js';
 import { ACCEPTANCE_PATHSPECS } from '../judge/payload.js';
 import { checksFact, runChecksInTurn } from '../checks.js';
 import { crossReviewStep } from '../cross-review.js';
+import { mrReport, postReport } from '../gates.js';
 import { branchFor, isProtected } from '../commands/task.js';
 import { permalink } from '../commands/mm.js';
 import { isPaused } from '../pause.js';
@@ -195,9 +196,15 @@ export const urgentFixAction = {
       };
     },
 
-    gates: ({ pre }) => ({ branch: pre.branch, fresh: !pre.mr, about: pre.mr ? `MR: ${pre.mr.web_url}, цель ${pre.target}.` : `Цель MR ${pre.target}.` }),
+    gates: ({ pre, ws, run }) => ({
+      branch: pre.branch,
+      fresh: !pre.mr,
+      about: pre.mr ? `MR: ${pre.mr.web_url}, цель ${pre.target}.` : `Цель MR ${pre.target}.`,
+      ...(pre.mr ? { work: `срочная правка, коммиты после ${ws.base}` } : {}),
+      report: mrReport(run),
+    }),
 
-    async publish({ ctx, opts, pre, ws, facts, say }) {
+    async publish({ ctx, opts, pre, ws, facts, report, say }) {
       const { g, repo } = ctx;
       // Паузу проверяем ещё раз, у самого пуша: между precheck и этой строкой прошли агент,
       // кросс-ревью и судья — до получаса, и выключатель могли поднять как раз в это время.
@@ -222,6 +229,7 @@ export const urgentFixAction = {
         remove_source_branch: true,
       });
       say(`✅ MR !${mr.iid} → ${pre.target}: ${mr.web_url}`);
+      await postReport(ctx, mr.iid, report, say);
 
       // Честно про проверки: «проверено локально» при checksFact (нет node_modules, проверок
       // нет в конфиге) было бы враньём — там ничего не прогоняли.

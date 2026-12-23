@@ -250,6 +250,7 @@ export function formatResolveAllTelegram(res, iid) {
     if (s.cross_review?.skipped) lines.push(`${name}: кросс-ревью не прогнано: ${escapeHtml(truncate(String(s.cross_review.skipped).split('\n')[0], 200))}`);
   }
   if (e.error) lines.push(escapeHtml(e.error));
+  if (e.sync.findings) lines.push('', 'Нашло ревью, сам не правил:', escapeHtml(truncate(e.sync.findings, 3000)));
   return lines.join('\n');
 }
 

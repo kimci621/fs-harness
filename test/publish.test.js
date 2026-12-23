@@ -107,6 +107,15 @@ test('publish: успешный доопублик — push, result.json, state 
   assert.equal(existsSync(dir), false, 'одноразовый worktree не убран после успеха');
 });
 
+test('publish: отчёт проверок доезжает и при доопубликовании', async () => {
+  const { dir, head } = makeWorktree('report');
+  const run = makeRun({ meta: { worktree: dir, project_dir: project, branch: 'fs-harness/report', base: 'origin/dev', head_sha: head, facts: {}, pre: { branch: 'b', target: 'dev' } } });
+  writeFileSync(path.join(runsDir, run.id, 'gates-report.md'), '## Скриншоты\n');
+  const published = [];
+  await publishRun(run.id, { ctx: ctx(), find: () => stubSpec(published), runsDir });
+  assert.equal(published[0].report, '## Скриншоты');
+});
+
 test('publish: worktree ушёл вперёд — worktree_moved, publish не позван', async () => {
   const { dir } = makeWorktree('moved');
   writeFileSync(path.join(dir, 'f.txt'), 'ещё правка\n');

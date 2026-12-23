@@ -8,7 +8,7 @@ import { parseClaudeLine, parseAgyLine, parseOpencodeLine } from './agent/stream
 import { createRun, saveArtifact, readRun, appendEvent, patchRunMeta, runIsActive, MAX_ARCHIVES } from './agent/journal.js';
 import { appendCost } from './costs.js';
 import { spawnAgent } from './agent/spawn.js';
-import { dropGitHooks, fixGates, GATE_ROUNDS, redGates } from './gates.js';
+import { dropGitHooks, fixGates, GATE_ROUNDS, lacking, readReport, redGates } from './gates.js';
 import { renderTemplate } from './prompts.js';
 import { judge, isApproved, formatVerdict } from './judge/index.js';
 import { buildAcceptancePayload } from './judge/payload.js';
@@ -548,7 +548,12 @@ export function runAction(spec, ctx, input, opts = {}) {
     for (let round = 1; ; round++) {
       x.phase('gates', 'start');
       const red = await redGates(ws, plan, { home: opts.home, signal: ac.signal, say: x.say });
-      if (!red.length) break;
+      // Отчёт ждём, только если проверкам было что делать.
+      if (round > 1 && plan.report && !plan.report.none) red.push(...lacking([plan.report]));
+      if (!red.length) {
+        if (round > 1 && plan.report) x.report = readReport(runDir) || plan.report.none;
+        break;
+      }
       saveArtifact(runDir, `gates-${round}.txt`, red.join('\n\n'));
       if (round > GATE_ROUNDS) {
         throw new CliError(`Проверки перед push не пройдены за ${GATE_ROUNDS} захода, ничего не запушено. Worktree сохранён: ${ws.dir}\n${red.join('\n')}`, 1, 'gates_red');
@@ -556,9 +561,9 @@ export function runAction(spec, ctx, input, opts = {}) {
       x.say(`🚧 Push не пускают проверки (${round}/${GATE_ROUNDS}), прохожу их.`);
       const said = await fixGates(ws, plan, red, { signal: ac.signal, run: opts.runSkillImpl });
       saveArtifact(runDir, `gates-${round}-answer.txt`, said);
-      const before = x.facts.head_sha;
+      const before = x.facts.head_sha + x.extra; // extra - то, что уйдёт людям: ответы в треды
       await collect(x);
-      if (x.facts.head_sha !== before) verdict = await accept(x);
+      if (x.facts.head_sha + x.extra !== before) verdict = await accept(x);
     }
     dropGitHooks(ws);
     x.phase('gates', 'done');

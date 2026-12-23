@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { makeGit, reopenRunWorkspace, removeWorktree } from './workspace.js';
 import { readRun, patchRunMeta, appendEvent, saveArtifact, runIsActive, sweepExpiredApprovals, RUNS_DIR } from './agent/journal.js';
+import { readReport } from './gates.js';
 import { resolveTarget, spawnSession, reviseMessage, SESSION_ARGS } from './engine.js';
 import { isApproved, formatVerdict, judge } from './judge/index.js';
 import { buildAcceptancePayload } from './judge/payload.js';
@@ -167,6 +168,7 @@ export async function publishRun(runId, deps = {}) {
     facts: { ...(m.facts ?? {}), head_sha: m.head_sha },
     verdict,
     run: { id: saved.id, dir: saved.dir },
+    report: readReport(saved),
     say,
     emit: () => {},
   };

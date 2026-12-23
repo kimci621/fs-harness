@@ -103,7 +103,7 @@ export async function processMR(c, env) {
     let sync = { status: 'not_needed' };
     if (c.conflicts || c.behind) {
       const r = await runStep(env, conflictAction, c.iid, { sync: true });
-      sync = r.res ? { status: r.status, runId: r.runId, head_sha: r.res.head_sha, cross_review: r.res.cross_review ?? null } : r;
+      sync = r.res ? { status: r.status, runId: r.runId, head_sha: r.res.head_sha, cross_review: r.res.cross_review ?? null, findings: r.res.findings ?? null } : r;
     }
 
     let threads = { status: 'not_needed' };

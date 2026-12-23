@@ -308,3 +308,9 @@ test('formatResolveAllTelegram: статусы sync/threads/mm, при паде�
   assert.match(bad, /run-1.*fsh resume run-1/);
   assert.match(formatResolveAllTelegram({ mrs: [] }, 5), /работы нет/);
 });
+
+test('formatResolveAllTelegram: находки ревью по обновлённой ветке приходят владельцу', () => {
+  const text = formatResolveAllTelegram({ mrs: [{ iid: 5, sync: { status: 'done', findings: 'BCC без телефона <b>падает</b>' }, threads: { status: 'not_needed' }, mm: { status: 'not_needed' } }] }, 5);
+  assert.match(text, /ревью.*не правил/i);
+  assert.match(text, /BCC без телефона &lt;b&gt;падает/);
+});

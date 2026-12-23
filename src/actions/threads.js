@@ -7,6 +7,7 @@ import { makeGit, WORKTREE_ROOT } from '../workspace.js';
 import { CliError } from '../errors.js';
 import { classify } from '../classify.js';
 import { crossReviewStep } from '../cross-review.js';
+import { mrReport, postReport } from '../gates.js';
 
 const THREAD_CRITERIA = {
   code_change: 'The reviewer asks to change the code: fix, rename, refactor, add a test, remove something.',
@@ -239,9 +240,14 @@ export const threadsAction = {
       facts.replies.map((r) => `- ${r.id}${r.resolve ? ' (резолв)' : ' (оставить открытым)'}: ${r.reply}`).join('\n'),
 
     // Ветка уже в origin: перед push работает pre-push репозитория.
-    gates: ({ target: mr, facts }) => (facts.commits_ahead ? { branch: mr.source_branch, about: `MR: ${mr.web_url}, цель ${mr.target_branch}.` } : null),
+    gates: ({ target: mr, facts, ws, run }) => (facts.commits_ahead ? {
+      branch: mr.source_branch,
+      about: `MR: ${mr.web_url}, цель ${mr.target_branch}.\nОтветы в треды лежат в ${path.join(run.dir, 'replies.json')}, программа отправит их после push. Если после твоей работы ответ стал неправдой (снял скриншоты, дописал тест, поменял код), поправь его текст, формат файла не меняй.`,
+      work: `правки по тредам ревью, коммиты после ${ws.base}`,
+      report: mrReport(run),
+    } : null),
 
-    async publish({ ctx, target: mr, ws, facts, say }) {
+    async publish({ ctx, target: mr, ws, facts, report, say }) {
       const { g, repo } = ctx;
       if (facts.commits_ahead > 0) {
         say(`⬆ Пушу в ${mr.source_branch}…`);
@@ -251,6 +257,7 @@ export const threadsAction = {
           throw new CliError(`Push прошёл, но origin на ${remoteSha.slice(0, 8)} вместо ${facts.head_sha.slice(0, 8)}. Кто-то запушил параллельно.`, 1, 'not_pushed');
         }
         say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
+        await postReport(ctx, mr.iid, report, say);
       } else {
         say('ℹ Правок в коде нет — пушить нечего, только ответы.');
       }
