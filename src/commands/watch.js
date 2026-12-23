@@ -8,6 +8,7 @@ import { cmdResolveAll } from './resolve-all.js';
 import { gitProbe } from './resolve-all.js';
 import { loadConfig, expandHome } from '../config.js';
 import { gcWorktrees, runHasCommit } from '../worktrees.js';
+import { hasFolder, readMetas } from '../agent/journal.js';
 import { sweepDeadRuns } from '../dead-runs.js';
 import { sweepTmp } from '../tmp.js';
 import { gcLocks } from '../locks.js';
@@ -299,6 +300,8 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   let lastDead = -Infinity;
   let lastWaits = -Infinity;
   let lastSweep = now();
+  const runsRoot = opts.runsDir ? expandHome(opts.runsDir) : undefined;
+  const asked = new Set(); // раны, ради чьих папок уборку уже звали раньше срока
   let storeDown = false; // о сломанной базе говорим один раз
   let cycle = 0;
   log(`${stamp()} watcher: проекты ${names.join(', ')}`);
@@ -308,13 +311,17 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
       beat();
 
       const rootCfg = loadCfg(env, {});
-      // Умершие раны ищем раз в минуту, их папки убираем сразу.
-      if (now() - lastDead >= 60_000) {
+      // Умершие раны ищем раз в минуту. Папки брошенных и протухших убираем сразу, кто бы их ни отметил.
+      const everyMinute = now() - lastDead >= 60_000;
+      if (everyMinute) {
         lastDead = now();
         try {
-          const dead = sweepDeadRuns({ root: opts.runsDir ? expandHome(opts.runsDir) : undefined });
-          for (const { id, meta } of dead) log(`${stamp()} ран ${id} брошен: процесс ${meta.pid} умер посреди работы`);
-          if (dead.length) lastGc = -Infinity;
+          for (const { id, meta } of sweepDeadRuns({ root: runsRoot })) log(`${stamp()} ран ${id} брошен: процесс ${meta.pid} умер посреди работы`);
+          for (const { id, meta } of readMetas(runsRoot)) {
+            if (!['abandoned', 'expired'].includes(meta.state) || asked.has(id) || !hasFolder(meta)) continue;
+            asked.add(id);
+            lastGc = -Infinity;
+          }
         } catch (err) {
           log(`${stamp()} проверка умерших ранов упала - ${err.message}`);
         }
@@ -331,7 +338,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
             .filter(Boolean);
           const cleaned = await gc({
             root: rootCfg.workspace?.root ? expandHome(rootCfg.workspace.root) : undefined,
-            runsRoot: opts.runsDir ? expandHome(opts.runsDir) : undefined,
+            runsRoot,
             projectDirs,
             olderThanDays: gcDays,
             dryRun: false,
@@ -346,15 +353,17 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           log(`${stamp()} gc worktrees не удался: ${err.message}`);
         }
         try {
-          sweepTmp({ runsRoot: opts.runsDir ? expandHome(opts.runsDir) : undefined, say: (m) => log(`${stamp()} ${m}`) });
-        } catch (err) {
-          log(`${stamp()} gc временных файлов не удался: ${err.message}`);
-        }
-        try {
           const freed = (deps.gcLocksImpl || gcLocks)({ root: deps.locksRoot });
           if (freed.length) log(`${stamp()} gc: удалено ${freed.length} локов мёртвых процессов`);
         } catch (err) {
           log(`${stamp()} gc locks не удался: ${err.message}`);
+        }
+      }
+      if (everyMinute) {
+        try {
+          sweepTmp({ runsRoot, base: deps.tmpBase, say: (m) => log(`${stamp()} ${m}`) });
+        } catch (err) {
+          log(`${stamp()} gc временных файлов не удался: ${err.message}`);
         }
       }
 

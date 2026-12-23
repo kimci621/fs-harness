@@ -1,12 +1,14 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createRun, pruneRuns, readEvents } from '../src/agent/journal.js';
+import { createRun, pruneRuns, readEvents, sweepExpiredApprovals } from '../src/agent/journal.js';
 import { sweepDeadRuns } from '../src/dead-runs.js';
-import { gcWorktrees, listWorktrees } from '../src/worktrees.js';
+import { dropRunTmp, runTmp } from '../src/tmp.js';
+import { gcWorktrees, listWorktrees, runHasCommit } from '../src/worktrees.js';
+import { cmdBot } from '../src/commands/bot.js';
 import { cmdRuns } from '../src/commands/runs.js';
 import { cmdWatchDaemon } from '../src/commands/watch.js';
 
@@ -204,4 +206,159 @@ test('демон раз в минуту находит умершие раны �
   assert.equal(existsSync(dead.worktree), false);
   assert.equal(existsSync(dead.bundle), true);
   assert.match(lines.join('\n'), /умер/);
+});
+
+test('ротация журнала не трогает ран, пока жива его папка: иначе работу в ней уберут как ничью', async () => {
+  const r = rig();
+  const old = r.add({ created_at: iso(Date.now() - 40 * DAY) }, commit);
+  assert.deepEqual(pruneRuns({ root: r.runs, keep: 0, olderThanDays: 30 }), []);
+  await r.gc();
+  assert.deepEqual([existsSync(old.worktree), existsSync(old.bundle)], [false, true]);
+  assert.deepEqual(pruneRuns({ root: r.runs, keep: 0, olderThanDays: 30 }), [old.id], 'папки нет - ротация обычная');
+});
+
+test('старая папка без рана в журнале: с незапушенной работой остаётся, и о ней сказано', async () => {
+  const r = rig();
+  const [work, clean] = [r.add({}, commit), r.add({}, idle)];
+  for (const x of [work, clean]) {
+    rmSync(x.dir, { recursive: true });
+    utimesSync(x.worktree, Date.now() / 1000 - 9 * 86_400, Date.now() / 1000 - 9 * 86_400);
+  }
+  const said = [];
+  const deleted = await r.gc({ now: Date.now() + 9 * DAY, say: (t) => said.push(t) });
+  assert.deepEqual(deleted.map((w) => w.dir), [clean.worktree]);
+  assert.equal(existsSync(work.worktree), true);
+  assert.ok(said.some((t) => t.includes(work.worktree)), said.join('\n'));
+});
+
+test('аппрув протух: папки нет, незапушенное в left.bundle; не сохранилось - папка ждёт уборки', async () => {
+  const r = rig();
+  const waits = { state: 'pending_approval', approval: { nonce: 'n', issued_at: iso(Date.now() - 2 * DAY) } };
+  const [ok, stuck] = [r.add(waits, commit), r.add(waits, commit)];
+  mkdirSync(stuck.bundle); // на месте файла каталог: записать некуда
+  assert.deepEqual(sweepExpiredApprovals({ root: r.runs }).sort(), [ok.id, stuck.id].sort());
+  assert.deepEqual([ok, stuck].map((x) => [x.meta().state, existsSync(x.worktree)]), [['expired', false], ['expired', true]]);
+  git(['fetch', ok.bundle, 'HEAD']);
+  assert.equal(git(['show', 'FETCH_HEAD:w.txt']), 'work');
+  rmSync(stuck.bundle, { recursive: true });
+  await r.gc();
+  assert.deepEqual([existsSync(stuck.worktree), existsSync(stuck.bundle)], [false, true], 'срока не ждём');
+});
+
+test('аппрув протух у бота: владелец видит, где лежит незапушенное', async () => {
+  const r = rig();
+  const run = r.add({ state: 'pending_approval', project_dir: project, approval: { nonce: 'n', chat_id: 555, issued_at: iso(Date.now() - 2 * DAY) } }, commit);
+  const sent = [];
+  await cmdBot({}, {
+    env: {}, loadCfg: () => ({ projects: {}, telegram: { chat_id: '555', bot_token: 'tok', allowed_user_ids: [10] } }), makeCtx: () => ({}), stateRoot: r.trees, runsDir: r.runs,
+    sleep: async () => {}, log: () => {}, cycles: 1,
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/sendMessage')) sent.push(JSON.parse(init.body).text);
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+    },
+  });
+  assert.equal(existsSync(run.worktree), false);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].includes(run.bundle), sent[0]);
+});
+
+test('ран начали доигрывать, пока убирали соседний: его папка остаётся', async () => {
+  const r = rig();
+  const runs = [r.add({ state: 'abandoned' }, commit), r.add({ state: 'abandoned' }, commit)];
+  const left = () => runs.filter((x) => existsSync(x.worktree));
+  await r.gc({ say: () => { for (const x of left()) writeFileSync(path.join(x.dir, 'meta.json'), JSON.stringify({ ...x.meta(), state: 'running', pid: process.pid })); } });
+  assert.equal(left().length, 1);
+});
+
+test('ран закончился, пока решали, жив ли он: его итог не затираем', (t) => {
+  const r = rig();
+  const run = r.add({ state: 'running', pid: DEAD });
+  t.mock.method(process, 'kill', () => {
+    writeFileSync(path.join(run.dir, 'meta.json'), JSON.stringify({ ...run.meta(), state: 'pending_approval', pid: null }));
+    throw new Error('ESRCH');
+  });
+  assert.deepEqual(sweepDeadRuns({ root: r.runs }), []);
+  assert.equal(run.meta().state, 'pending_approval');
+});
+
+test('на машине сменился часовой пояс: живой ран не выглядит умершим', () => {
+  const r = rig();
+  const bin = mkdtempSync(path.join(root, 'bin-'));
+  // ps считает по поясу машины, а наш процесс помнит прежний.
+  writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\nTZ=${TZ:-Pacific/Kiritimati} exec /bin/ps "$@"\n', { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath}`;
+  try {
+    r.add({ state: 'running', pid: process.pid, started_at: iso(Date.now()) });
+    assert.deepEqual(sweepDeadRuns({ root: r.runs }), []);
+  } finally {
+    process.env.PATH = oldPath;
+  }
+});
+
+test('fsh убили, а его агент ещё пишет: сначала гасим агента, потом сохраняем и удаляем папку', async () => {
+  const r = rig();
+  const dead = r.add({ state: 'abandoned' }, commit);
+  const code = 'process.on("SIGTERM", () => setTimeout(() => { require("fs").writeFileSync("late.txt", "late"); process.exit(); }, 300)); setInterval(() => {}, 1000); console.log(1)';
+  const agent = spawn(process.execPath, ['-e', code], { cwd: dead.worktree, detached: true, env: { PATH: process.env.PATH, TMPDIR: runTmp(dead) } });
+  try {
+    await new Promise((res) => agent.stdout.once('data', res));
+    await r.gc();
+    assert.notEqual(agent.exitCode ?? agent.signalCode, null, 'агент закончился раньше папки');
+    assert.equal(existsSync(dead.worktree), false);
+    git(['fetch', dead.bundle, 'HEAD']);
+    assert.equal(git(['show', 'FETCH_HEAD:late.txt']), 'late');
+  } finally {
+    agent.kill('SIGKILL');
+    dropRunTmp(dead);
+  }
+});
+
+test('чужой коммит в ветке: свой узнаём по HEAD, по ветке рана и по коммиту, с которого начали', () => {
+  const r = rig();
+  const sha = (dir, ref = 'HEAD') => git(['rev-parse', ref], dir);
+  const run = r.add({ state: 'running', pid: process.pid, base_sha: 'f'.repeat(40) }, commit);
+  const at = (commitSha) => runHasCommit({ repo: 'o/f', iid: 7 }, commitSha, { runsRoot: r.runs });
+  const pushed = sha(run.worktree);
+  assert.equal(at(pushed), true);
+  git(['checkout', '-q', '--detach', 'main'], run.worktree); // посреди rebase HEAD не на ветке
+  assert.equal(at(pushed), true);
+  assert.equal(at('f'.repeat(40)), true, 'ветку на сервере никто не двигал');
+  assert.equal(at('a'.repeat(40)), false);
+  assert.equal(runHasCommit({ repo: 'o/f', iid: 8 }, pushed, { runsRoot: r.runs }), null);
+});
+
+// Демон на две минуты: act - что случилось после первого круга.
+async function twoMinutes(r, act) {
+  let t = 0;
+  const base = mkdtempSync(path.join(root, 'base-'));
+  await cmdWatchDaemon({ runsDir: r.runs }, {
+    env: {}, now: () => t, cycles: 3, log: () => {}, locksRoot: root, tmpBase: base, gcLocksImpl: () => [], runWaitsImpl: async () => {},
+    loadCfg: () => ({ repo: 'o/f', workspace: { root: r.trees }, projects: { front: { dir: project } }, watch: { enabled: true, intervalSeconds: 60 }, telegram: {} }),
+    makeCtx: () => ({ g: { getMR: async () => ({ state: 'opened' }) } }), poll: async () => ({ events: [], notified: 0 }),
+    sleep: async () => { if (t === 0) act(base); t += 60_000; },
+  });
+}
+
+test('умерший ран первым заметил fsh runs: демон убирает папку в ту же минуту, а не через час', async () => {
+  const r = rig();
+  let dead;
+  await twoMinutes(r, () => { dead = r.add({ state: 'abandoned' }, commit); });
+  assert.deepEqual([existsSync(dead.worktree), existsSync(dead.bundle)], [false, true]);
+});
+
+test('опубликовали кнопкой или отклонили: временная папка уходит в ту же минуту', async () => {
+  const r = rig();
+  const runs = [];
+  await twoMinutes(r, (base) => {
+    for (const state of ['done', 'rejected', 'expired']) {
+      const run = r.add({ state, worktree: '/нет/уже' });
+      mkdirSync(path.join(run.dir, 'tmp'));
+      runs.push(run);
+    }
+    mkdirSync(path.join(base, 'fsh-pid99999999-aB3dE6'));
+    runs.base = base;
+  });
+  assert.deepEqual(runs.map((x) => existsSync(path.join(x.dir, 'tmp'))), [false, false, false]);
+  assert.deepEqual(readdirSync(runs.base), []);
 });

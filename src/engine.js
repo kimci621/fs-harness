@@ -21,7 +21,7 @@ import { pickTier, tierAgents } from './tier.js';
 import { confirm } from './ui.js';
 import { makeLogger, finish } from './output.js';
 import { fmtDuration, hhmmss } from './format.js';
-import { saveLocalWork } from './worktrees.js';
+import { saveLocalWork } from './left-work.js';
 import { dropRunTmp, runTmp, TMP_RULE, unlinkRunTmp } from './tmp.js';
 import { getTelegramTarget, postTelegram, runMessage } from './notify.js';
 import { approvalNonce, sendApprovalRequest } from './tgbot.js';

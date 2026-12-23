@@ -7,7 +7,7 @@ import path from 'node:path';
 import { runAction } from '../src/engine.js';
 import { spawnAgent } from '../src/agent/spawn.js';
 import { fixGates } from '../src/gates.js';
-import { dropRunTmp, runTmp, sweepTmp } from '../src/tmp.js';
+import { dropRunTmp, runTmp, stopLeft, sweepTmp } from '../src/tmp.js';
 
 let root;
 let project;
@@ -46,13 +46,13 @@ test('у каждой сессии своя временная папка, по�
   assert.notEqual(seen[0][0], seen[1][0]);
   for (const [tmp, claude] of seen) {
     assert.equal(claude, tmp);
-    assert.match(tmp, new RegExp(`^/tmp/fsh-${process.pid}-`));
+    assert.match(tmp, new RegExp(`^/tmp/fsh-pid${process.pid}-`));
     assert.equal(existsSync(tmp), false);
   }
 });
 
 test('программы нет: временная папка сессии тоже не остаётся', async () => {
-  const mine = () => readdirSync('/tmp').filter((f) => f.startsWith(`fsh-${process.pid}-`));
+  const mine = () => readdirSync('/tmp').filter((f) => f.startsWith(`fsh-pid${process.pid}-`));
   await assert.rejects(spawnAgent({ bin: 'нет-такой-программы', env: process.env }).result);
   assert.deepEqual(mine(), []);
 });
@@ -107,13 +107,17 @@ test('уборка: битые ссылки, папки мёртвых проц�
   add('resumable', { state: 'failed', worktree: base });
   add('published', { state: 'done', worktree: '/нет/уже' });
   add('dead', { state: 'abandoned', worktree: '/нет/уже' });
-  symlinkSync('/нет/такого', path.join(base, 'fsh-gone'));
-  mkdirSync(path.join(base, 'fsh-99999999-abc'));
-  mkdirSync(path.join(base, `fsh-${process.pid}-abc`));
+  add('checkout', { state: 'failed', isolation: 'checkout', worktree: base });
+  symlinkSync(path.join(runs, 'gone', 'tmp'), path.join(base, 'fsh-gone'));
+  symlinkSync('/нет/такого', path.join(base, 'fsh-alien')); // ссылка в никуда, но не на наш журнал
+  mkdirSync(path.join(base, 'fsh-2026-notes'));
+  mkdirSync(path.join(base, 'fsh-2026-review'));
+  mkdirSync(path.join(base, 'fsh-pid99999999-aB3dE6'));
+  mkdirSync(path.join(base, `fsh-pid${process.pid}-aB3dE6`));
   mkdirSync(path.join(base, 'fsh-shots')); // не наше: ни ссылка, ни номер процесса
   mkdirSync(path.join(base, 'mr3520'));
   sweepTmp({ runsRoot: runs, base });
-  assert.deepEqual(readdirSync(base).sort(), [`fsh-${process.pid}-abc`, 'fsh-live', 'fsh-resumable', 'fsh-shots', 'fsh-waits', 'mr3520', 'runs'].sort());
+  assert.deepEqual(readdirSync(base).sort(), [`fsh-pid${process.pid}-aB3dE6`, 'fsh-2026-notes', 'fsh-2026-review', 'fsh-alien', 'fsh-live', 'fsh-resumable', 'fsh-shots', 'fsh-waits', 'mr3520', 'runs'].sort());
   assert.deepEqual(readdirSync(runs).filter((id) => existsSync(path.join(runs, id, 'tmp'))).sort(), ['live', 'resumable', 'waits']);
 });
 
@@ -125,7 +129,7 @@ test('уборка: папка, которую не стереть, не меш�
     writeFileSync(path.join(runs, id, 'tmp', 'in', 'f'), '');
     writeFileSync(path.join(runs, id, 'meta.json'), JSON.stringify({ state: 'failed' }));
   }
-  mkdirSync(path.join(base, 'fsh-99999999-abc'));
+  mkdirSync(path.join(base, 'fsh-pid99999999-aB3dE6'));
   const locked = path.join(runs, 'a-stuck', 'tmp', 'in');
   chmodSync(locked, 0o500);
   const said = [];
@@ -135,7 +139,7 @@ test('уборка: папка, которую не стереть, не меш�
     chmodSync(locked, 0o700);
   }
   assert.equal(existsSync(path.join(runs, 'b-next', 'tmp')), false);
-  assert.equal(existsSync(path.join(base, 'fsh-99999999-abc')), false);
+  assert.equal(existsSync(path.join(base, 'fsh-pid99999999-aB3dE6')), false);
   assert.equal(said.length, 1);
   assert.match(said[0], /a-stuck/);
 });
@@ -191,4 +195,18 @@ test('сессия проверок перед push работает в той �
   await fixGates({ dir: root, branch: 'b' }, { branch: 'b', about: '' }, ['красно'], { tmp: '/tmp/fsh-x', run: async (o) => { got = o; } });
   assert.equal(got.tmp, '/tmp/fsh-x');
   assert.match(got.prompt, /\$TMPDIR/);
+});
+
+test('забытый процесс не слушается SIGTERM: ждём и убиваем', async () => {
+  const run = { id: `t-${process.pid}-c`, dir: mkdtempSync(path.join(root, 'run-')) };
+  const child = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); console.log(1)'], { env: { PATH: process.env.PATH, TMPDIR: runTmp(run) } });
+  const gone = new Promise((r) => child.once('exit', (_, how) => r(how)));
+  await new Promise((r) => child.stdout.once('data', r));
+  try {
+    await stopLeft(run, { waitMs: 200 });
+    assert.equal(await gone, 'SIGKILL');
+  } finally {
+    child.kill('SIGKILL');
+    dropRunTmp(run);
+  }
 });

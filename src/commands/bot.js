@@ -144,12 +144,12 @@ export async function cmdBot(opts = {}, deps = {}) {
       sweepExpiredApprovals({
         root: runsDir ?? RUNS_DIR,
         now: now(),
-        onExpired: (run) => {
+        onExpired: (run, left) => {
           try {
             const m = JSON.parse(readRun(run.id, { root: runsDir ?? RUNS_DIR }).read('meta.json'));
             if (m.worktree && m.project_dir) removeWorktree(makeGit(m.project_dir), m.worktree, m.branch);
             if (m.approval?.chat_id) {
-              fire(() => sayTo(m.approval.chat_id, `Аппрув рана ${run.id} протух, worktree убран.`));
+              fire(() => sayTo(m.approval.chat_id, `Аппрув рана ${run.id} протух, worktree убран.${left ? ` Незапушенное сохранил: <code>${escapeHtml(left)}</code>` : ''}`));
             }
           } catch { /* уборка уже сделана/не нужна */ }
         },

@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, utimesS
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { CliError } from '../errors.js';
+import { saveLocalWork } from '../left-work.js';
 
 export const RUNS_DIR = path.join(homedir(), '.local', 'state', 'fs-harness', 'runs');
 export const MAX_ARCHIVES = 50;
@@ -18,6 +19,9 @@ export function readMetas(root = RUNS_DIR) {
     }
   });
 }
+
+// Осталась ли у рана своя папка. У checkout это сам проект, его за папку рана не считаем.
+export const hasFolder = (meta) => Boolean(meta.worktree) && meta.isolation !== 'checkout' && existsSync(meta.worktree);
 
 // Удаляет старые архивы ранов сверх лимита keep (все архивы максимум 50 шт)
 // или старше olderThanDays.
@@ -39,13 +43,15 @@ export function pruneRuns({
         let createdAt = stat.birthtimeMs;
         let state = null;
         let pid = null;
+        let folder = false;
         try {
           const meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
           if (meta.created_at) createdAt = new Date(meta.created_at).getTime();
           state = meta.state ?? null;
           pid = meta.pid ?? null;
+          folder = hasFolder(meta);
         } catch {}
-        return { id, dir, createdAt, state, pid };
+        return { id, dir, createdAt, state, pid, folder };
       } catch {
         return null;
       }
@@ -54,7 +60,8 @@ export function pruneRuns({
     .sort((a, b) => b.createdAt - a.createdAt);
 
   // Живой ран пишет в свой каталог до конца: параллельные раны за это время успевают выбрать весь лимит.
-  const candidates = entries.filter((e) => e.state !== 'pending_approval' && !(e.state === 'running' && pidAlive(e.pid)));
+  // Пока цела папка рана, журнал тоже нужен: без него незапушенную работу из неё некуда сохранить.
+  const candidates = entries.filter((e) => e.state !== 'pending_approval' && !e.folder && !(e.state === 'running' && pidAlive(e.pid)));
   const toDelete = new Set();
 
   // 1. Прун по возрасту: старше maxAgeDays удаляется даже внутри keep
@@ -86,7 +93,8 @@ export function pruneRuns({
 
 const APPROVAL_TTL_MS = 24 * 3600 * 1000;
 
-// Просроченный аппрув гасим сами: сутки без кнопки — state expired, worktree убирает onExpired.
+// Просроченный аппрув гасим сами: сутки без кнопки — state expired, worktree убирает onExpired(run, путь к незапушенному).
+// Незапушенное не сохранилось - папка остаётся, её заберёт gc.
 export function sweepExpiredApprovals({ root = RUNS_DIR, now = Date.now(), ttlMs = APPROVAL_TTL_MS, onExpired } = {}) {
   if (!existsSync(root)) return [];
   const expired = [];
@@ -104,13 +112,12 @@ export function sweepExpiredApprovals({ root = RUNS_DIR, now = Date.now(), ttlMs
     if (!Number.isFinite(issued) || now - issued < ttlMs) continue;
     const run = { id, dir };
     patchRunMeta(run, { state: 'expired' });
-    try {
-      if (meta.worktree && existsSync(meta.worktree)) {
-        rmSync(meta.worktree, { recursive: true, force: true });
-      }
-      onExpired?.(run);
-    } catch { /* уборка не должна ронять обход */ }
     expired.push(id);
+    try {
+      const left = hasFolder(meta) ? saveLocalWork(run, meta.worktree, meta.branch) : null;
+      if (hasFolder(meta)) rmSync(meta.worktree, { recursive: true, force: true });
+      onExpired?.(run, left);
+    } catch { /* уборка не должна ронять обход */ }
   }
   return expired;
 }

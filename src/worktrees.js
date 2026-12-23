@@ -3,21 +3,28 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { WORKTREE_ROOT, makeGit, removeWorktree } from './workspace.js';
 import { RUNS_DIR, readMetas } from './agent/journal.js';
+import { hasLocalWork, saveLocalWork } from './left-work.js';
+import { stopLeft } from './tmp.js';
 
-// Есть ли коммит в рабочей копии нашего идущего рана по этому MR. null - копии ещё нет, сравнивать не с чем.
+// Знаком ли коммит нашему идущему рану по этому MR: с него начали или он есть в рабочей копии.
+// null - копии ещё нет, сравнивать не с чем.
 export function runHasCommit({ repo, iid }, sha, { runsRoot = RUNS_DIR } = {}) {
   const run = readMetas(runsRoot)
     .filter(({ meta: m }) => m.state === 'running' && m.pid === process.pid && m.repo === repo && m.mr === iid && m.isolation === 'ephemeral-worktree' && existsSync(m.worktree))
     .sort((a, b) => String(b.meta.created_at).localeCompare(String(a.meta.created_at)))[0];
   if (!run) return null;
-  try {
-    execFileSync('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: run.meta.worktree, stdio: 'ignore' });
-    return true;
-  } catch (err) {
-    // 1 - коммит не предок, 128 - такого коммита в копии вовсе нет.
-    if (Number.isInteger(err.status)) return false;
-    throw err;
-  }
+  if (sha === run.meta.base_sha) return true;
+  // Посреди rebase HEAD стоит не на ветке рана, поэтому смотрим оба.
+  return ['HEAD', `refs/heads/${run.meta.branch}`].some((ref) => {
+    try {
+      execFileSync('git', ['merge-base', '--is-ancestor', sha, ref], { cwd: run.meta.worktree, stdio: 'ignore' });
+      return true;
+    } catch (err) {
+      // 1 - коммит не предок, 128 - такого коммита или ветки в копии вовсе нет.
+      if (Number.isInteger(err.status)) return false;
+      throw err;
+    }
+  });
 }
 
 // Инвентаризация каталогов worktree: статус, возраст, привязка к ранам.
@@ -172,45 +179,12 @@ export function resolveProjectDir(dir, projectDirs = []) {
   return projectDirs[0] || null;
 }
 
-// Локальная работа: незакоммиченные правки, начатый merge/rebase/cherry-pick или коммиты
-// HEAD и ветки рана, которых нет ни в одной удалённой ветке.
-const IN_PROGRESS = ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply'];
-const uncommitted = (git, dir) =>
-  Boolean(git(['status', '--porcelain'])) || IN_PROGRESS.some((m) => existsSync(path.resolve(dir, git(['rev-parse', '--git-path', m]))));
-const runHeads = (git, dir, branch) =>
-  ['HEAD', ...(branch && git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], dir, { allowFail: true }) ? [`refs/heads/${branch}`] : [])];
-
-export function hasLocalWork(dir, branch = null) {
-  const git = makeGit(dir);
-  try {
-    if (uncommitted(git, dir)) return true;
-    return git(['rev-list', '--count', ...runHeads(git, dir, branch), '--not', '--remotes']) !== '0';
-  } catch {
-    return true; // не смогли проверить — считаем, что работа есть
-  }
-}
-
-// Незапушенную работу временной копии складываем в журнал рана: left.bundle, обычный git bundle с тем, чего нет
-// на сервере. Возвращает путь или null, если сохранять нечего. Не патч: он теряет мержи.
-export function saveLocalWork(run, dir, branch = null) {
-  if (!hasLocalWork(dir, branch)) return null;
-  const git = makeGit(dir);
-  if (uncommitted(git, dir)) {
-    // Коммит только ради bundle, его никто не пушит: хуки и подпись не нужны.
-    const quiet = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=fsh', '-c', 'user.email=fsh@localhost'];
-    git(['add', '-A']);
-    git([...quiet, 'commit', '--allow-empty', '-m', 'fsh: незакоммиченное из брошенной рабочей копии']);
-  }
-  const file = path.join(run.dir, 'left.bundle');
-  git(['bundle', 'create', file, ...runHeads(git, dir, branch), '--not', '--remotes']);
-  return file;
-}
-
 const MR_OVER = { merged: 'MR влит', closed: 'MR закрыт' };
 
 // Почему папка рана больше не нужна, не дожидаясь срока. null - пока нужна: ран ещё можно доиграть.
 async function uselessBecause({ id, meta }, runs, mrState) {
   if (meta.state === 'abandoned') return 'ран брошен: его процесс умер';
+  if (meta.state === 'expired') return 'аппрув протух';
   if (meta.state !== 'failed' || !meta.repo || !meta.mr) return null;
   const again = runs.some((r) => r.id !== id && r.meta.repo === meta.repo && r.meta.mr === meta.mr && r.meta.action === meta.action
     && Date.parse(r.meta.created_at) > Date.parse(meta.created_at));
@@ -218,8 +192,9 @@ async function uselessBecause({ id, meta }, runs, mrState) {
   return (mrState && MR_OVER[await mrState(meta.repo, meta.mr)]) ?? null;
 }
 
-// Очистка worktree: брошенные раны, упавшие, которые уже не доиграть, orphan и run-done старше olderThanDays,
+// Очистка worktree: брошенные и протухшие раны, упавшие, которые уже не доиграть, orphan и run-done старше olderThanDays,
 // упавшие без локальной работы, а также закрытые/смёрдженные task-worktree.
+// Незапушенное уходит в журнал рана; у orphan журнала нет, поэтому с незапушенным он остаётся.
 // mrState(repo, iid) → состояние MR в GitLab.
 export async function gcWorktrees({
   root = WORKTREE_ROOT,
@@ -249,6 +224,8 @@ export async function gcWorktrees({
       });
       if (useless) {
         candidates.push({ ...wt, reason: useless });
+      } else if (wt.age_days >= olderThanDays && !run && hasLocalWork(wt.dir, wt.branch)) {
+        say(`⚠ Папка без рана в журнале, а в ней незапушенная работа. Не трогаю, разбери сам: ${wt.dir}`);
       } else if (wt.age_days >= olderThanDays) {
         candidates.push({ ...wt, reason: `${wt.status} старше ${olderThanDays} дн (${wt.age_days} дн)` });
       } else if (wt.run_state === 'failed' && wt.age_days >= 1 && !hasLocalWork(wt.dir, wt.branch)) {
@@ -279,16 +256,18 @@ export async function gcWorktrees({
   }
 
   const deleted = [];
-  // Пока спрашивали GitLab, упавший ран могли начать доигрывать.
-  const resumed = new Set(readMetas(runsRoot).filter((r) => r.meta.state === 'running').map((r) => r.meta.worktree));
-  for (const wt of candidates.filter((c) => !resumed.has(c.dir))) {
+  // Пока спрашивали GitLab и убирали соседей, упавший ран могли начать доигрывать.
+  const free = (wt) => !readMetas(runsRoot).some(({ meta: m }) => m.worktree === wt.dir && ['running', 'pending_approval'].includes(m.state));
+  for (const wt of candidates) {
     const run = runOf(wt);
     try {
-      if (run) saveLocalWork(run, wt.dir, wt.branch);
+      if (run && free(wt)) await stopLeft(run);
+      if (run && free(wt)) saveLocalWork(run, wt.dir, wt.branch);
     } catch (err) {
       say(`⚠ Незапушенную работу не сохранил, папка остаётся ${wt.dir}: ${err.message}`);
       continue;
     }
+    if (!free(wt)) continue;
     const projDir = resolveProjectDir(wt.dir, projectDirs);
     try {
       removeWorktree(projDir || wt.dir, wt.dir, wt.branch, say);
