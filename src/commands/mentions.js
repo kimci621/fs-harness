@@ -207,7 +207,13 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     }
     if (to - state.digestAt < DIGEST_MS) return;
     const waiting = scanned ? toldAboutPause.size : null;
-    const work = auto ? autoWork(stateRoot, { from: state.digestAt, to }) : null;
+    let work = null;
+    try {
+      if (auto) work = autoWork(stateRoot, { from: state.digestAt, to });
+    } catch (err) {
+      // Чат из-за базы дел не бросаем: дайджест за то же окно уйдёт, когда она ответит.
+      return void log(`⚠ Дайджест отложен: ${err.message}`);
+    }
     // Предел Telegram - 4096 знаков: длиннее он не примет, и дайджест не ушёл бы никогда.
     const text = truncate(buildDigest(state, { from: state.digestAt, to, paused, tokenDead, waiting, work }), 4000);
     // Отметку двигаем только если сообщение ушло: иначе эти сутки не попадут ни в один дайджест,

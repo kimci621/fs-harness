@@ -1,5 +1,6 @@
-import { autoJobs, claimJob, closeJob, failJob, finishJob, LANES, nextJob, releaseJobs, returnJob, subjectOf, WIDTH } from './auto-queue.js';
-import { askOwner } from './asks.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { autoJobs, claimJob, closeJob, failJob, finishJob, LANES, nextJob, patchJob, releaseJobs, returnJob, subjectOf, WIDTH } from './auto-queue.js';
+import { askOwner, currentAsk, listAsks } from './asks.js';
 import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
 import { isPaused } from './pause.js';
@@ -16,7 +17,7 @@ const MR_OVER = { merged: 'MR уже влит', closed: 'MR закрыт' };
 // Разбор очереди автономного режима: полосы независимы, внутри полосы разом идёт не больше WIDTH дел.
 // handlers: вид дела → async (job, api) → { text?, buttons? }; исключение - сбой дела.
 // api.ask - вопрос владельцу: вернёт ответ или отложит дело до ответа.
-export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined, hasCommit = runHasCommit }) {
+export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined, hasCommit = runHasCommit, retryMs = 60_000 }) {
   const lanes = new Map(LANES.map((lane) => [lane, new Map()])); // полоса → что в ней сейчас идёт
   const live = new Map(); // ключ дела → чем его остановить
   const movedOnce = new Map(); // ключ дела → чужой коммит, из-за которого его уже начинали заново
@@ -42,6 +43,18 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     }
   }
 
+  // Дело сделано, а база не ответила: ждём её. Взять дело заново нельзя, людям уже написали.
+  async function finish(job, result) {
+    for (;;) {
+      try {
+        return finishJob(stateRoot, job, { now: now(), result });
+      } catch (err) {
+        log(`дело ${job.key} сделано, но не записано, повторю - ${err.message}`);
+        await sleep(retryMs, null, { signal });
+      }
+    }
+  }
+
   async function work(job, run, jobSignal) {
     let cfg;
     try {
@@ -63,7 +76,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     try {
       const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal: jobSignal, stateRoot, now, log, ask, busy })) ?? {};
       // Вернулось без ошибки - сделано, даже если демон уже останавливают: повтор написал бы людям второй раз.
-      finishJob(stateRoot, job, { now: now(), result: res.result ?? null });
+      await finish(job, res.result ?? null);
       live.delete(job.key);
       if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
     } catch (err) {
@@ -79,7 +92,9 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       }
       const limited = LIMIT_CODES.has(err.code);
       if (limited) err.postpone = true;
-      const { attempts, next_at, tell } = failJob(stateRoot, job, err, { now: now() });
+      const failed = failJob(stateRoot, job, err, { now: now() });
+      if (!failed) return void log(`${cfg.repo}: дело ${job.key} закрыли или отложили руками, его сбой не важен: ${String(err.message).split('\n')[0]}`);
+      const { attempts, next_at, tell } = failed;
       log(`${cfg.repo}: дело ${job.key} ${err.postpone ? 'ждёт' : 'не вышло'} (${err.code ?? 'failed'}: ${String(err.message).split('\n')[0]}), снова ${hhmm(next_at)}`);
       const limitKey = `${err.code}:${hhmm(next_at)}`;
       let text = null;
@@ -114,9 +129,21 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
 
   const drop = (message, more) => Object.assign(new Error(message), { code: 'run_dropped', ...more });
 
+  // Ответ владельца есть, а дело всё ждёт: бот записал ответ, но до базы дел не достучался.
+  function wakeAnswered() {
+    const asks = listAsks(stateRoot).filter((a) => a.job).map((a) => currentAsk(stateRoot, a.id, { now: now() })).filter(Boolean);
+    const [asked, open] = [new Set(asks.map((a) => a.job)), new Set(asks.filter((a) => a.status === 'open').map((a) => a.job))];
+    for (const j of autoJobs(stateRoot, { now: now() })) {
+      if (j.status !== 'wait' || j.error?.code !== 'waiting_owner' || j.next_at <= now() || !asked.has(j.key) || open.has(j.key)) continue;
+      patchJob(stateRoot, j.key, { next_at: now() }, { now: now() });
+      log(`дело ${j.key}: ответ уже есть, продолжаю`);
+    }
+  }
+
   // Проверка начатого, раз в минуту: дело закрыли руками, MR влит или закрыт, в ветку пришёл чужой коммит.
   async function sweep() {
     release();
+    wakeAnswered();
     const mrs = new Map();
     const mrOf = (job) => {
       const key = subjectOf(job);

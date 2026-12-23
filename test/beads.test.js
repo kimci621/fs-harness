@@ -128,6 +128,13 @@ describe(`дела в beads, ${version}`, () => {
     assert.equal(autoJobs(root, { now }).length, 1, 'чужие записи - не дела');
   });
 
+  test('название начинается с дефиса: это название, а не ключ программы', () => {
+    putJob(root, job({ title: '--force и -y в деплое' }), { now });
+    assert.equal(bead().title, '--force и -y в деплое');
+    failJob(root, claimJob(root, nextJob(root, 'mr', { now }), { now }), new Error('сбой'), { now });
+    assert.deepEqual([bead().title, bead().status], ['--force и -y в деплое', 'deferred']);
+  });
+
   test('закрыть дело с причиной; закрытое по новой просьбе открывается', () => {
     putJob(root, job(), { now });
     closeJob(root, 'mr:o/f!7', 'MR влит', { now });

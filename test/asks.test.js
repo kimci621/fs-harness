@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { answerAsk, askOwner, listAsks } from '../src/asks.js';
 import { findJob, putJob } from '../src/auto-queue.js';
+import { forgetBeads } from '../src/beads.js';
 import { createRunner } from '../src/auto-runner.js';
 import { cmdBot } from '../src/commands/bot.js';
 import { cmdQuestion } from '../src/commands/question.js';
@@ -51,7 +52,7 @@ function setup(root) {
     say: async (_, text, buttons) => { said.push({ text, buttons }); return { message_id: 77, chat: { id: 555 } }; },
     handlers: { task: async (job, { ask }) => { done.push(await ask({ key: 'color', text: 'Какой цвет?', options: ['Красный', 'Синий'], fallback: 1, hours: 4 })); return {}; } },
   });
-  const run = async (at) => { clock = at; runner.kick('long'); await runner.idle(); };
+  const run = async (at, { sweep = false } = {}) => { clock = at; if (sweep) await runner.sweep(); runner.kick('long'); await runner.idle(); };
   putJob(root, { key: 'task:FIT-1', kind: 'task', lane: 'long', project: 'p', title: 'FIT-1 Баннер' }, { now: 1000 });
   return { said, done, run };
 }
@@ -124,4 +125,38 @@ test('fsh question: печатает ответ; срок без вариант�
   let clock = 0;
   await assert.rejects(cmdQuestion(ctx, ['Как?'], { hours: 1, asObject: true }, deps(async () => { clock += HOUR; }, () => clock)), { code: 'no_answer' });
   await assert.rejects(cmdQuestion(ctx, ['Как?'], { option: ['Да'], default: '2' }, deps()), { code: 'usage' });
+}));
+
+test('база дел не ответила в момент ответа: ответ принят, дело будит проверка раз в минуту', async () => tmp(async (root) => {
+  const { said, done, run } = setup(root);
+  await run(1000);
+  const store = path.join(root, 'beads', '.beads');
+  renameSync(store, `${store}-off`);
+  forgetBeads();
+  assert.deepEqual(await press(root, click(said[0].buttons[0][0].callback_data), 2000), [['answerCallbackQuery', 'Принято'], ['sendMessage', '👌 Красный']]);
+  renameSync(`${store}-off`, store);
+  await run(3000);
+  assert.deepEqual(done, [], 'срок вопроса ещё не вышел');
+  await run(60_000, { sweep: true });
+  assert.deepEqual(done, [{ answer: 'Красный', by: 'human' }]);
+}));
+
+test('на первый вопрос ответили, второй ещё открыт: проверка раз в минуту дело не дёргает', async () => tmp(async (root) => {
+  let clock = 1000;
+  let starts = 0;
+  const said = [];
+  const runner = createRunner({
+    stateRoot: root, env: {}, loadCfg: () => ({ repo: 'r', projects: {}, telegram }), makeCtx: () => ({}), log: () => {}, signal: new AbortController().signal, now: () => clock,
+    say: async (_, text, buttons) => { said.push(buttons); return { message_id: 70 + said.length, chat: { id: 555 } }; },
+    handlers: { task: async (job, { ask }) => { starts += 1; for (const key of ['a', 'b']) await ask({ key, text: `${key}?`, options: ['да', 'нет'] }); } },
+  });
+  const go = async (at) => { clock = at; await runner.sweep(); runner.kick('long'); await runner.idle(); };
+  putJob(root, { key: 'task:FIT-1', kind: 'task', lane: 'long', project: 'p', title: 'FIT-1' }, { now: 1000 });
+  await go(1000);
+  await press(root, click(said[0][0][0].callback_data), 2000);
+  await go(3000);
+  assert.deepEqual([starts, said.length], [2, 2]);
+  await go(60_000);
+  await go(120_000);
+  assert.equal(starts, 2);
 }));

@@ -300,6 +300,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
   let lastDead = -Infinity;
   let lastWaits = -Infinity;
   let lastSweep = now();
+  let lastPrune = -Infinity;
   const runsRoot = opts.runsDir ? expandHome(opts.runsDir) : undefined;
   const asked = new Set(); // раны, ради чьих папок уборку уже звали раньше срока
   let storeDown = false; // о сломанной базе говорим один раз
@@ -461,12 +462,20 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           lastSweep = now();
           try {
             await runner.sweep();
-            await pruneJobs(stateRoot, { now: now() });
             storeDown = false;
           } catch (err) {
             log(`${stamp()} проверка начатого упала - ${err.message}`);
             if (!storeDown) await say(rootCfg, `❌ База дел не отвечает, автономный режим стоит: ${escapeHtml(err.message)}`).catch(() => {});
             storeDown = true;
+          }
+        }
+        // Суточная уборка базы. Не вышла - режим работает дальше, пробуем через час.
+        if (now() - lastPrune >= 3600_000) {
+          lastPrune = now();
+          try {
+            await pruneJobs(stateRoot, { now: now() });
+          } catch (err) {
+            log(`${stamp()} уборка базы дел не удалась: ${err.message}`);
           }
         }
         LANES.forEach((lane) => runner.kick(lane));

@@ -18,7 +18,8 @@ const FRESH_MS = 2000;
 const cache = new Map();
 export const forgetBeads = () => cache.clear();
 
-const LIMITS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60_000 };
+// ponytail: вызовы синхронные, на зависшей базе процесс режима стоит до 20 с на вызов. Мало - переводить на execFile.
+const LIMITS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 20_000 };
 // Чужие BEADS_*/BD_* увели бы в другую базу, а без DO_NOT_TRACK программа шлёт статистику наружу.
 const bdEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(BEADS|BD)_/.test(k))), DO_NOT_TRACK: '1' });
 const optsFor = (dir) => ({ ...LIMITS, cwd: dir, env: bdEnv() });
@@ -102,7 +103,7 @@ export function showBead(stateRoot, id) {
 // null - запись с таким id уже есть.
 export function createBead(stateRoot, id, { title, description, labels, metadata }) {
   try {
-    const out = bd(ensureBeads(stateRoot), ['create', title, '--id', id, '--labels', labels.join(','), '-d', description, '--metadata', JSON.stringify(metadata), '--json']);
+    const out = bd(ensureBeads(stateRoot), ['create', `--title=${title}`, '--id', id, '--labels', labels.join(','), '-d', description, '--metadata', JSON.stringify(metadata), '--json']);
     return remember(stateRoot, JSON.parse(out));
   } catch (err) {
     if (/already exists/i.test(err.why ?? '')) return null;
@@ -115,7 +116,7 @@ export function updateBead(stateRoot, id, { revision, title, description, labels
   const status = state ? ['--status', state.status, '--defer', state.until ? new Date(state.until).toISOString() : ''] : [];
   try {
     const out = bd(beadsDir(stateRoot), [
-      'update', id, `--if-revision=${revision}`, ...status, '--title', title, '-d', description, '--set-labels', labels.join(','), '--metadata', JSON.stringify(metadata), '--json',
+      'update', id, `--if-revision=${revision}`, ...status, `--title=${title}`, '-d', description, '--set-labels', labels.join(','), '--metadata', JSON.stringify(metadata), '--json',
     ]);
     return remember(stateRoot, JSON.parse(out)[0]);
   } catch (err) {

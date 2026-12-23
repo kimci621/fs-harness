@@ -1,9 +1,10 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { claimJob, closeJob, failJob, findJob, nextJob, putJob } from '../src/auto-queue.js';
+import { claimJob, closeJob, failJob, findJob, finishJob, nextJob, patchJob, putJob } from '../src/auto-queue.js';
+import { forgetBeads } from '../src/beads.js';
 import { createRunner } from '../src/auto-runner.js';
 import { cmdWatchDaemon } from '../src/commands/watch.js';
 
@@ -208,4 +209,73 @@ test('база дел сломалась: демон жив, владельцу 
   assert.equal(cycles, 5);
   assert.equal(said.length, 1);
   assert.match(said[0], /База дел не отвечает/);
+});
+
+for (const [what, end] of [['упало', { code: 'agent_failed' }], ['спросило владельца', { code: 'waiting_owner', postpone: true, retry_after: 3600 }]]) {
+  test(`дело закрыли руками, а работа ${what} раньше проверки: закрытым и осталось, владельцу тишина`, async () => {
+    putJob(root, job(), { now: 0 });
+    let fail;
+    const { runner, said } = rig({ handlers: { mr: () => new Promise((_, reject) => { fail = reject; }) } });
+    runner.kick('mr');
+    patchJob(root, 'mr:o/f!7', { attempts: 2 });
+    closeJob(root, 'mr:o/f!7', 'закрыл сам', { now: 0 });
+    fail(Object.assign(new Error('сбой'), end));
+    await runner.idle();
+    assert.deepEqual([state().status, state().closed, said], ['done', 'закрыл сам', []]);
+  });
+}
+
+test('дело закрыли или отложили руками, пока его делали: конец работы это не отменяет', () => {
+  const start = () => { putJob(root, job(), { now: 0 }); return claimJob(root, nextJob(root, 'mr', { now: 0 }), { now: 0 }); };
+  const taken = start();
+  putJob(root, job({ print: 'b' }), { now: 0 }); // новое событие посреди работы
+  closeJob(root, 'mr:o/f!7', 'закрыл сам', { now: 0 });
+  finishJob(root, taken, { now: 0 });
+  assert.equal(state().status, 'done');
+  const again = start();
+  patchJob(root, 'mr:o/f!7', { status: 'wait', run: null, next_at: 9_000_000 }, { now: 0 });
+  assert.equal(failJob(root, again, new Error('упал'), { now: 0 }), null);
+  assert.equal(state().next_at, 9_000_000);
+});
+
+test('огромный текст ошибки в базу не лезет целиком: дело ждёт повтора', () => {
+  putJob(root, job(), { now: 0 });
+  failJob(root, claimJob(root, nextJob(root, 'mr', { now: 0 }), { now: 0 }), new Error(`красный тест\n${'x'.repeat(900_000)}`), { now: 0 });
+  assert.deepEqual([state().status, state().attempts], ['wait', 1]);
+  assert.match(state().error.message, /^красный тест/);
+});
+
+test('итог дела не записался: пишем, пока база не ответит, второй раз дело не делаем', async () => {
+  putJob(root, job(), { now: 0 });
+  const store = path.join(root, 'beads', '.beads');
+  const { runner, started, finish, said, settle } = rig({ g: gitlab({}), hasCommit: () => true, retryMs: 5 });
+  runner.kick('mr');
+  renameSync(store, `${store}-off`);
+  forgetBeads();
+  finish({ text: 'запушено', result: { mr: 'done' } });
+  await settle();
+  assert.deepEqual(said, []);
+  renameSync(`${store}-off`, store);
+  await runner.idle();
+  await runner.sweep();
+  assert.deepEqual([state().status, state().result, started.length, said], ['done', { mr: 'done' }, 1, ['запушено']]);
+});
+
+test('не удалась только суточная уборка базы: владельцу не говорим, что база лежит, и не долбим её каждую минуту', async () => {
+  let clock = Date.now();
+  const said = [];
+  const lines = [];
+  putJob(root, job(), { now: clock });
+  closeJob(root, 'mr:o/f!7', 'сделано', { now: clock });
+  mkdirSync(path.join(root, 'beads', '.fsh-pruned')); // отметку об уборке записать некуда
+  utimesSync(path.join(root, 'beads', '.fsh-pruned'), 0, 0);
+  await cmdWatchDaemon({ autoResolve: true, runsDir: path.join(root, 'runs') }, {
+    env: {}, stateRoot: root, locksRoot: root, tmpBase: root, now: () => clock, cycles: 6, log: (l) => lines.push(l),
+    loadCfg: () => ({ projects: { front: {} }, repo: 'org/front', watch: { enabled: true, intervalSeconds: 3600 }, judge: { roles: {}, profiles: {} }, telegram: {} }),
+    makeCtx: () => ({}), poll: async () => ({ events: [], rows: [], notified: 0 }),
+    sayImpl: async (cfg, text) => { said.push(text); }, gcWorktreesImpl: async () => [], gcLocksImpl: () => [], runWaitsImpl: async () => {},
+    sleep: async () => { clock += 60_000; },
+  });
+  assert.deepEqual(said, []);
+  assert.equal(lines.filter((l) => /EISDIR/.test(l)).length, 1, lines.join('\n'));
 });

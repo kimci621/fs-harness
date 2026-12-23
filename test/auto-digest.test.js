@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { autoWork } from '../src/auto-digest.js';
 import { claimJob, failJob, findJob, finishJob, putJob } from '../src/auto-queue.js';
 import { openAsk } from '../src/asks.js';
+import { forgetBeads } from '../src/beads.js';
 import { cmdMentions } from '../src/commands/mentions.js';
 import { buildDigest } from '../src/digest.js';
 import { saveState } from '../src/mentions.js';
@@ -98,4 +99,22 @@ test('слушатель: в автономном режиме дайджест 
   await cmdMentions(ctx, [], {}, { stateRoot: root, log: () => {}, sleepImpl: async () => {}, cycles: 1, now: () => TO, auto: true, collect: async () => ({ posts: [], counted: [] }) });
   assert.match(sent[0], /Сдал в ревью: FIT-/);
   assert.ok(sent[0].length <= 4096, String(sent[0].length));
+}));
+
+test('слушатель: база дел не отвечает в час дайджеста - чат читается, дайджест уходит позже', () => rig(async ({ root, put }) => {
+  put({ iid: 1 });
+  saveState(root, { since: 500, handled: {}, digestAt: FROM });
+  const store = path.join(root, 'beads', '.beads');
+  renameSync(store, `${store}-off`);
+  forgetBeads();
+  const sent = [];
+  let read = 0;
+  const mm = { me: async () => ({ id: 'me', username: 'amir' }), viewChannel: async () => {}, usersByUsernames: async () => [] };
+  const ctx = { cfg: { mentions: { enabled: true, allowed: [] }, projectDir: tmpdir(), projects: {} }, mm: () => mm, jira: () => ({}), notify: async (t) => { sent.push(t); } };
+  await cmdMentions(ctx, [], {}, {
+    stateRoot: root, log: () => {}, cycles: 2, now: () => TO, auto: true,
+    sleepImpl: async () => { if (read === 1) renameSync(`${store}-off`, store); },
+    collect: async () => { read += 1; return { posts: [], counted: [] }; },
+  });
+  assert.deepEqual([read, sent.length], [2, 1]);
 }));

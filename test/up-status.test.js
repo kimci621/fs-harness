@@ -124,3 +124,16 @@ test('CLI: status без запуска - код 1, опечатка не под
   assert.match(fsh('up', 'install').out, /<string>--auto<\/string>/);
   rmSync(home, { recursive: true, force: true });
 });
+
+test('status: база дел не читается - видно строкой, а без --auto она и не нужна', () => rig(({ root, up, see }) => {
+  up();
+  for (const n of NAMES) mark(n, {}, { root, now: T0 + MIN });
+  mkdirSync(path.join(root, 'beads')); // каталог есть, базы в нём нет
+  const broken = see(T0 + 2 * MIN);
+  assert.equal(broken.ok, false);
+  assert.match(broken.lines[0], /^❌/);
+  assert.match(broken.lines.at(-1), /❌ База дел не отвечает: .*bd list/);
+  mark('up', { auto: false, processes: NAMES }, { root, now: T0, pid: 10 });
+  const plain = see(T0 + 2 * MIN);
+  assert.deepEqual([plain.ok, plain.stuck], [true, []]);
+}));

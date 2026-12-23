@@ -112,9 +112,11 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask }, { ski
   if (answer !== SEND) return { text: `👀 Ревью ${title} не отправил. Находки лежат в ${escapeHtml(dir)}`, result: { review: mr.web_url, sent: false } };
   if (job.posted !== job.rev) {
     const models = [...new Set(findings.flatMap((f) => f.sources ?? []))].join(', ');
+    // Начатую публикацию не прерываем: часть тредов уже в MR, и повтор написал бы их второй раз.
+    signal?.throwIfAborted();
     await exec('python3', [
       expandHome(POSTER), '--mr', String(job.iid), '--repo', projectDir, '--findings', file, '--summary', summary, ...(models ? ['--models', models] : []),
-    ], { cwd: projectDir, timeout: 5 * 60_000, signal });
+    ], { cwd: projectDir, timeout: 5 * 60_000 });
     // Треды уже в MR: если упадёт ответ в чат, повтор не должен написать общий комментарий второй раз.
     patchJob(stateRoot, job.key, { posted: job.rev });
   }

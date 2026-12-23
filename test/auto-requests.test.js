@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { handleMention, mrRefs, sanitizeIntent } from '../src/mentions.js';
 import { projectByRepo } from '../src/config.js';
 import { autoJobs, findJob, putJob } from '../src/auto-queue.js';
@@ -301,3 +303,33 @@ test('скилл через claude -p: ответ, лимит и сбой раз
   await assert.rejects(runSkill({ prompt: 'x', cwd: '/', timeoutMs: 1000, spawnImpl: fake(['не json'], { ok: false, code: 2 }) }), /кодом 2/);
   assert.throws(() => jsonFrom('нет объекта'), (e) => e.code === 'agent_failed');
 });
+
+test('ревью: начатую публикацию остановка дела не рвёт, а не начатую не даёт начать', async () => tmp(async (root) => {
+  // Публикация пишет тред за тредом: оборвать её посередине значит повторить уже написанное.
+  const poster = path.join(root, 'poster.mjs');
+  writeFileSync(poster, "import { writeFileSync } from 'node:fs'; writeFileSync(process.argv[2] + '-begin', ''); setTimeout(() => writeFileSync(process.argv[2] + '-end', ''), 300);");
+  const ac = new AbortController();
+  const at = path.join(root, 'post');
+  const ctx = {
+    cfg: { mattermost: { baseUrl: 'https://mm.example' } }, repo: 'team/front', mm: () => ({ post: async () => {} }),
+    g: { me: async () => ME, getMR: async () => ({ iid: 11, title: 'Кнопка', state: 'opened', web_url: URL1, author: { username: 'ann' } }) },
+  };
+  putJob(root, review, { now: 1000 });
+  const job = findJob(root, review.key, { now: 1000 });
+  let ran = 0;
+  const go = () => reviewJob(job, { cfg: { projectDir: root }, ctx, signal: ac.signal, stateRoot: root, ask: async () => ({ answer: 'Отправить' }) }, {
+    run: async () => ({ judge: { summary: 'ок', findings: FOUND } }),
+    exec: async (bin, args, opts) => {
+      ran += 1;
+      const work = promisify(execFile)(process.execPath, [poster, at], opts);
+      while (!existsSync(`${at}-begin`)) await new Promise((r) => setTimeout(r, 10));
+      ac.abort(new Error('MR влит'));
+      await work;
+    },
+  });
+  await go();
+  assert.equal(existsSync(`${at}-end`), true);
+  assert.equal(findJob(root, review.key, { now: 1000 }).posted, job.rev);
+  await assert.rejects(go(), /MR влит/);
+  assert.equal(ran, 1);
+}));

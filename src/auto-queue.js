@@ -2,6 +2,7 @@ import { existsSync, renameSync, statSync, utimesSync, writeFileSync } from 'nod
 import path from 'node:path';
 import { bdProblem, bdVersion, beadId, beadsDir, createBead, ensureBeads, gcBeads, importBeads, listBeads, showBead, updateBead } from './beads.js';
 import { CliError } from './errors.js';
+import { truncate } from './format.js';
 import { listLocks, LOCKS_ROOT } from './locks.js';
 import { listJobs } from './queue.js';
 
@@ -133,29 +134,33 @@ export const releaseJobs = (stateRoot, { now = Date.now(), keep = () => false } 
 export const closeJob = (stateRoot, key, why, { now = Date.now() } = {}) => edit(stateRoot, key, (cur) => (
   cur.status === 'done' ? null : { ...cur, status: 'done', run: null, error: null, closed: why }), { now });
 
-// Пока дело делали, по нему пришло новое событие: не закрываем, берём ещё раз.
+// Пока дело делали, по нему пришло новое событие: не закрываем, берём ещё раз. Закрытое руками так и остаётся.
 export function finishJob(stateRoot, job, { now = Date.now(), ...extra } = {}) {
-  edit(stateRoot, job.key, (cur) => (cur.rev !== job.rev
-    ? { ...cur, status: 'wait', run: null, next_at: now }
-    : { ...cur, status: 'done', run: null, done_at: now, error: null, ...extra }), { now });
+  edit(stateRoot, job.key, (cur) => {
+    if (cur.status === 'done') return null;
+    if (cur.rev !== job.rev) return { ...cur, status: 'wait', run: null, next_at: now };
+    return { ...cur, status: 'done', run: null, done_at: now, error: null, ...extra };
+  }, { now });
 }
 
 // Сбой: дело остаётся в очереди. postpone - ждём снаружи (лимит, занятый MR, ответ человека), попытка не в счёт.
+// null - дело успели закрыть или отложить руками, сбой уже не важен.
 export function failJob(stateRoot, job, err, { now = Date.now() } = {}) {
   const wait = (err.retry_after ?? 0) * 1000;
   const attempts = err.postpone ? job.attempts : job.attempts + 1;
   const pause = err.postpone ? wait || PAUSES_MS[0] : Math.max(wait, PAUSES_MS[Math.min(attempts, PAUSES_MS.length) - 1]);
   const next_at = now + pause;
   let res = { attempts, next_at, tell: !err.postpone && attempts === TELL_AT };
-  edit(stateRoot, job.key, (cur) => {
+  const saved = edit(stateRoot, job.key, (cur) => {
+    if (cur.status !== job.status) return null;
     // Новое событие пришло во время работы: его разбор идёт сразу, счёт попыток уже с нуля.
     if (cur.rev !== job.rev) {
       res = { attempts: 0, next_at: cur.next_at, tell: false };
       return { ...cur, status: 'wait', run: null };
     }
-    return { ...cur, status: 'wait', run: null, attempts, next_at, error: { code: err.code ?? 'failed', message: String(err.message ?? err), at: now } };
+    return { ...cur, status: 'wait', run: null, attempts, next_at, error: { code: err.code ?? 'failed', message: truncate(String(err.message ?? err), 2000), at: now } };
   }, { now });
-  return res;
+  return saved && res;
 }
 
 // Раз в сутки: просроченное ждущее закрываем, закрытое больше месяца назад удаляем.

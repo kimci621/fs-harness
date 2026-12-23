@@ -44,11 +44,19 @@ export function upStatus({ root = STATE_ROOT, now = Date.now(), alive = isPidAli
     const what = fresh ? `работал ${ago(silent)} назад` : good ? 'запускается' : `молчит с самого старта, ${ago(silent)}`;
     lines.push(`${good ? '✅' : '❌'} ${name}: ${what}`);
   }
-  const all = autoJobs(root, { now });
+  let all = [];
+  let broken = null;
+  try {
+    if (up.auto) all = autoJobs(root, { now });
+  } catch (err) {
+    ok = false;
+    broken = err.message;
+  }
   const running = all.filter((j) => j.status === 'work');
   const jobs = all.filter((j) => j.status === 'wait');
   const stuck = jobs.filter((j) => j.attempts >= TELL_AT);
-  if (up.auto) {
+  if (broken) lines.push(`❌ База дел не отвечает: ${broken}`);
+  else if (up.auto) {
     const asks = jobs.filter((j) => j.error?.code === 'waiting_owner').length;
     const parts = [stuck.length && `не выходит ${stuck.length}`, asks && `твоего ответа ${asks}`].filter(Boolean);
     if (all.length) lines.push(`Все дела: bd -C ${beadsDir(root)} list`);

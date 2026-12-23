@@ -215,7 +215,7 @@ async function handleOne(u, d) {
 }
 
 // Ответ на вопрос автономной работы: кнопкой или текстом в ответ на сообщение.
-async function runAskAnswer(p, { t, sayTo, fetchImpl, stateRoot, now }) {
+async function runAskAnswer(p, { t, log, sayTo, fetchImpl, stateRoot, now }) {
   const byButton = p.kind === 'callback';
   const id = byButton ? p.askId : askByMessage(stateRoot, p.chatId, p.replyTo)?.id;
   if (!id) return; // ответили на обычное сообщение бота - это не нам
@@ -223,7 +223,11 @@ async function runAskAnswer(p, { t, sayTo, fetchImpl, stateRoot, now }) {
   if (byButton) await answerCallbackQuery(t.token, p.callbackId, { text: ask ? 'Принято' : 'Уже решено', fetchImpl }).catch(() => {});
   // Дело ждало ответа: будим его сразу, а не на сроке вопроса. И на повторе: бот мог упасть, записав ответ, но не разбудив.
   const job = (ask ?? readAsk(stateRoot, id))?.job;
-  if (job) patchJob(stateRoot, job, { next_at: now() });
+  try {
+    if (job) patchJob(stateRoot, job, { next_at: now() });
+  } catch (err) {
+    log(`${stamp()} дело ${job} не разбудил, это сделает проверка раз в минуту: ${err.message}`);
+  }
   if (!ask) return byButton ? undefined : sayTo(p.chatId, 'Этот вопрос уже закрыт.');
   if (ask.message_id) await editMessageReplyMarkup(t.token, p.chatId, ask.message_id, { fetchImpl }).catch(() => {});
   await sayTo(p.chatId, `👌 ${escapeHtml(ask.answer)}`);
