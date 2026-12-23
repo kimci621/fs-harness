@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { CliError } from '../errors.js';
 import { saveLocalWork } from '../left-work.js';
+import { dropFolder } from '../workspace.js';
 
 export const RUNS_DIR = path.join(homedir(), '.local', 'state', 'fs-harness', 'runs');
 export const MAX_ARCHIVES = 50;
@@ -109,14 +110,24 @@ export function sweepExpiredApprovals({ root = RUNS_DIR, now = Date.now(), ttlMs
     if (meta.state !== 'pending_approval') continue;
     if (!meta.approval?.issued_at) continue;
     const issued = new Date(meta.approval.issued_at).getTime();
-    if (!Number.isFinite(issued) || now - issued < ttlMs) continue;
+    // nonce погашен - кнопку уже нажали. Публикации даём ещё один срок, папку из-под неё не убираем.
+    if (!Number.isFinite(issued) || now - issued < (meta.approval.nonce === null ? 2 : 1) * ttlMs) continue;
     const run = { id, dir };
+    let left = null;
+    let kept = false;
+    try {
+      if (hasFolder(meta)) {
+        left = saveLocalWork(run, meta.worktree, meta.branch);
+        dropFolder(meta.worktree);
+      }
+    } catch {
+      kept = true;
+    }
+    // Статус ставим после папки: по нему её берётся убирать gc, вдвоём они бы мешали друг другу.
     patchRunMeta(run, { state: 'expired' });
     expired.push(id);
     try {
-      const left = hasFolder(meta) ? saveLocalWork(run, meta.worktree, meta.branch) : null;
-      if (hasFolder(meta)) rmSync(meta.worktree, { recursive: true, force: true });
-      onExpired?.(run, left);
+      if (!kept) onExpired?.(run, left);
     } catch { /* уборка не должна ронять обход */ }
   }
   return expired;

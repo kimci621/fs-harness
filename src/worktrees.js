@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { WORKTREE_ROOT, makeGit, removeWorktree } from './workspace.js';
+import { GONE, WORKTREE_ROOT, makeGit, removeWorktree } from './workspace.js';
 import { RUNS_DIR, readMetas } from './agent/journal.js';
 import { hasLocalWork, saveLocalWork } from './left-work.js';
 import { stopLeft } from './tmp.js';
@@ -59,7 +59,7 @@ export function listWorktrees({
     if (existsSync(path.join(p, '.git'))) {
       entries.push({ dir: p, project: entry, name: entry, stat });
     } else {
-      for (const sub of readdirSync(p)) {
+      for (const sub of readdirSync(p).filter((name) => !name.startsWith(GONE))) {
         const subPath = path.join(p, sub);
         try {
           const subStat = statSync(subPath);
@@ -74,14 +74,15 @@ export function listWorktrees({
   const result = [];
   for (const item of entries) {
     const git = makeGit(item.dir);
-    let branch = null;
-    try {
-      branch = git(['branch', '--show-current'], item.dir, { allowFail: true }).trim() || null;
-    } catch {}
-
     const runInfo = runsByWorktree.get(item.dir);
     const meta = runInfo?.meta;
-    if (!branch && meta?.branch) branch = meta.branch;
+    // Ветку рана знает журнал: агент мог перейти в копии на другую, и та не наша.
+    let branch = meta?.branch ?? null;
+    if (!branch) {
+      try {
+        branch = git(['branch', '--show-current'], item.dir, { allowFail: true }).trim() || null;
+      } catch {}
+    }
     if (!branch) branch = `fs-harness/${item.name}`;
 
     // Классификация статуса:
@@ -192,6 +193,16 @@ async function uselessBecause({ id, meta }, runs, mrState) {
   return (mrState && MR_OVER[await mrState(meta.repo, meta.mr)]) ?? null;
 }
 
+// Остатки папок, чьё удаление оборвалось: работа из них уже сохранена.
+function dropGone(root) {
+  if (!existsSync(root)) return;
+  for (const project of readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+    for (const name of readdirSync(path.join(root, project.name)).filter((n) => n.startsWith(GONE))) {
+      try { rmSync(path.join(root, project.name, name), { recursive: true, force: true }); } catch { /* следующая уборка попробует снова */ }
+    }
+  }
+}
+
 // Очистка worktree: брошенные и протухшие раны, упавшие, которые уже не доиграть, orphan и run-done старше olderThanDays,
 // упавшие без локальной работы, а также закрытые/смёрдженные task-worktree.
 // Незапушенное уходит в журнал рана; у orphan журнала нет, поэтому с незапушенным он остаётся.
@@ -245,7 +256,9 @@ export async function gcWorktrees({
       } else if (olderThanDays > 0 && wt.age_days >= olderThanDays) {
         shouldDelete = true;
       }
-      if (shouldDelete) {
+      if (shouldDelete && hasLocalWork(wt.dir, wt.branch)) {
+        say(`⚠ В папке на ветке ${wt.branch} незапушенная работа. Не трогаю, разбери сам: ${wt.dir}`);
+      } else if (shouldDelete) {
         candidates.push({ ...wt, reason: 'task: MR закрыт или смёрджен' });
       }
     }
@@ -256,6 +269,7 @@ export async function gcWorktrees({
   }
 
   const deleted = [];
+  dropGone(root);
   // Пока спрашивали GitLab и убирали соседей, упавший ран могли начать доигрывать.
   const free = (wt) => !readMetas(runsRoot).some(({ meta: m }) => m.worktree === wt.dir && ['running', 'pending_approval'].includes(m.state));
   for (const wt of candidates) {
@@ -270,7 +284,8 @@ export async function gcWorktrees({
     if (!free(wt)) continue;
     const projDir = resolveProjectDir(wt.dir, projectDirs);
     try {
-      removeWorktree(projDir || wt.dir, wt.dir, wt.branch, say);
+      // Ветки fsh - только fs-harness/*, остальные принадлежат людям.
+      removeWorktree(projDir || wt.dir, wt.dir, wt.branch.startsWith('fs-harness/') ? wt.branch : null, say);
       deleted.push(wt);
     } catch (err) {
       say(`⚠ Не удалось удалить worktree ${wt.dir}: ${err.message}`);

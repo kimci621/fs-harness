@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRun, pruneRuns, readEvents, sweepExpiredApprovals } from '../src/agent/journal.js';
@@ -361,4 +361,87 @@ test('опубликовали кнопкой или отклонили: вре�
   });
   assert.deepEqual(runs.map((x) => existsSync(path.join(x.dir, 'tmp'))), [false, false, false]);
   assert.deepEqual(readdirSync(runs.base), []);
+});
+
+// Удаление папки застревает на полпути: внутри каталог, из которого нельзя удалять.
+const halfway = (dir) => {
+  commit(dir);
+  for (let i = 0; i < 30; i++) {
+    mkdirSync(path.join(dir, `d${i}`));
+    writeFileSync(path.join(dir, `d${i}`, 'f.txt'), `${i}\n`);
+  }
+  chmodSync(path.join(dir, 'd15'), 0o500);
+};
+
+for (const [name, drop] of [
+  ['аппрув протух', (r) => sweepExpiredApprovals({ root: r.runs })],
+  ['ран брошен', (r) => r.gc()],
+]) {
+  test(`${name}, удаление папки оборвалось: сохранённая работа не перезаписана остатком`, async () => {
+    const r = rig();
+    const state = name === 'ран брошен' ? { state: 'abandoned' } : { state: 'pending_approval', approval: { nonce: 'n', issued_at: iso(Date.now() - 2 * DAY) } };
+    const run = r.add(state, halfway);
+    await drop(r);
+    await r.gc();
+    git(['fetch', run.bundle, 'HEAD']);
+    const saved = git(['ls-tree', '-r', '--name-only', 'FETCH_HEAD']).split('\n');
+    for (const d of readdirSync(path.join(r.trees, 'project'))) {
+      const stuck = path.join(r.trees, 'project', d, 'd15');
+      if (existsSync(stuck)) chmodSync(stuck, 0o700);
+    }
+    assert.equal(saved.length, 32, saved.join(' '));
+    assert.equal(existsSync(run.worktree), false);
+    assert.deepEqual(listWorktrees({ root: r.trees, runsRoot: r.runs }), [], 'остаток - не рабочая копия');
+    await r.gc();
+    assert.deepEqual(readdirSync(path.join(r.trees, 'project')), [], 'остаток убран следующей уборкой');
+  });
+}
+
+test('папок ещё нет или рядом с ними посторонний файл: уборка не падает', async () => {
+  const r = rig();
+  assert.deepEqual(await r.gc(), []);
+  const run = r.add({}, idle);
+  writeFileSync(path.join(r.trees, '.DS_Store'), '');
+  await r.gc({ now: Date.now() + 8 * DAY });
+  assert.equal(existsSync(run.worktree), false);
+});
+
+test('агент перешёл в копии на другую ветку: работа в left.bundle, чужая ветка цела', async () => {
+  const r = rig();
+  git(['branch', '-f', 'feature/mine', 'main']);
+  const [own, alien] = [
+    r.add({}, (dir) => { git(['checkout', '-qb', 'FIT-1-fix'], dir); commit(dir); }),
+    r.add({}, (dir) => { git(['checkout', '-q', 'feature/mine'], dir); commit(dir); }),
+  ];
+  const before = git(['rev-parse', 'feature/mine']);
+  await r.gc({ now: Date.now() + 8 * DAY });
+  for (const x of [own, alien]) {
+    assert.equal(existsSync(x.worktree), false);
+    git(['fetch', x.bundle, 'HEAD']);
+    assert.equal(git(['show', 'FETCH_HEAD:w.txt']), 'work');
+  }
+  assert.equal(git(['rev-parse', 'feature/mine']), before);
+});
+
+test('папка без журнала на чужой ветке: с незапушенным остаётся, без него уходит, а ветка цела', async () => {
+  const r = rig();
+  const [work, clean] = ['alien-work', 'alien-clean'].map((branch) => {
+    const dir = path.join(r.trees, 'project', branch);
+    git(['worktree', 'add', '-q', '-b', branch, dir, 'main']);
+    if (branch === 'alien-work') commit(dir);
+    return dir;
+  });
+  const said = [];
+  await r.gc({ now: Date.now() + 8 * DAY, say: (t) => said.push(t) });
+  assert.deepEqual([existsSync(work), existsSync(clean)], [true, false]);
+  assert.ok(said.some((t) => t.includes(work)), said.join('\n'));
+  assert.ok(git(['branch', '--list', 'alien-clean']));
+});
+
+test('кнопку нажали под конец суток: идущую публикацию протухший срок не обрывает', () => {
+  const r = rig();
+  const at = (days) => r.add({ state: 'pending_approval', approval: { nonce: null, issued_at: iso(Date.now() - days * DAY - 1000) } }, idle);
+  const [going, forgotten] = [at(1), at(2)];
+  assert.deepEqual(sweepExpiredApprovals({ root: r.runs }), [forgotten.id]);
+  assert.equal(existsSync(going.worktree), true);
 });

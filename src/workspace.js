@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -102,16 +102,22 @@ export async function acquireWorkspace({
   });
 }
 
+// Папку сначала переименовываем: оборванное удаление не оставит под её именем половину файлов,
+// которую следующая уборка сохранила бы как чью-то работу. Остатки GONE добирает gc.
+export const GONE = '.gone-';
+export function dropFolder(dir) {
+  const gone = path.join(path.dirname(dir), `${GONE}${Date.now().toString(36)}-${path.basename(dir)}`);
+  renameSync(dir, gone);
+  try { rmSync(gone, { recursive: true, force: true }); } catch { /* своего имени у папки уже нет, остаток доберёт gc */ }
+}
+
 // Уборка worktree и ветки: одна на acquireWorkspace, gc и на доигрывание упавшего рана.
 export function removeWorktree(gitOrProjectDir, dir, branch, onEvent = () => {}) {
   const git = typeof gitOrProjectDir === 'function' ? gitOrProjectDir : makeGit(gitOrProjectDir);
-  try { git(['worktree', 'remove', '--force', dir]); } catch { /* уже удалён */ }
+  try { dropFolder(dir); } catch { /* уже удалён */ }
   try { git(['worktree', 'prune']); } catch { /* не критично */ }
   if (branch) {
     try { git(['branch', '-D', branch]); } catch { /* не критично */ }
-  }
-  if (existsSync(dir)) {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* не критично */ }
   }
   onEvent('🧹 Временный worktree и ветка удалены.');
 }
