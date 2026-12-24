@@ -7,7 +7,7 @@ import { sendButtons, sendMessage, formatWatchEvent, fixButtons, issueFixButton,
 import { cmdResolveAll } from './resolve-all.js';
 import { gitProbe } from './resolve-all.js';
 import { loadConfig, expandHome } from '../config.js';
-import { gcWorktrees, runHasCommit } from '../worktrees.js';
+import { gcScratchPaths, gcWorktrees, runHasCommit } from '../worktrees.js';
 import { hasFolder, readMetas } from '../agent/journal.js';
 import { sweepDeadRuns } from '../dead-runs.js';
 import { sweepTmp } from '../tmp.js';
@@ -352,6 +352,17 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
           }
         } catch (err) {
           log(`${stamp()} gc worktrees не удался: ${err.message}`);
+        }
+        try {
+          const scratch = gcScratchPaths({
+            rules: rootCfg.workspace?.cleanup ?? [],
+            now: now(),
+            dryRun: false,
+            say: (msg) => log(`${stamp()} ${msg}`),
+          });
+          if (scratch.length) log(`${stamp()} gc: убрано ${scratch.length} временных каталогов и файлов`);
+        } catch (err) {
+          log(`${stamp()} gc временных каталогов не удался: ${err.message}`);
         }
         try {
           const freed = (deps.gcLocksImpl || gcLocks)({ root: deps.locksRoot });

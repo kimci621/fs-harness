@@ -71,6 +71,7 @@ fsh config get repo   # одно значение: project, repo, host, dir, tar
 - `chat.agent` — каким профилем отвечает мастер `fsh ask`. Если он не ответил (agy отказывает по региону, процесс упал), вопрос уходит `opencode`, затем `cc`; явный `--agent` не подменяется.
 - `judge` — профили судьи и назначение их на роли (см. раздел «Судья»).
 - `telegram` — `chat_id` и `bot_token` (опционально, можно задать в keychain или через `TELEGRAM_BOT_TOKEN`). Пустые — уведомления не шлются. `approvals: true` + `allowed_user_ids: [<id>]` — гейт pre-push ждёт кнопку в Telegram вместо push; бот — `fsh bot`.
+- `workspace` — `gcOlderThanDays` (через сколько дней убирать старые папки ранов), `keepFailedWorktree: false` (не хранить папку рана, который уже не доиграть), `cleanup: [{"path": "~/tmp-clones", "days": 3}]` (какие ещё временные каталоги чистить). Незапушенная работа не удаляется.
 - `mattermost` — `baseUrl`, `channels` (канал на сценарий) и `reviewFormat` (`title` или `links`). Токен не в конфиге: его кладёт в keychain `fsh mm login`.
 
 ## Команды

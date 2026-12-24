@@ -6,7 +6,7 @@ import { makeGit } from './workspace.js';
 // HEAD и ветки рана, которых нет ни в одной удалённой ветке.
 const IN_PROGRESS = ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply'];
 const uncommitted = (git, dir) =>
-  Boolean(git(['status', '--porcelain'])) || IN_PROGRESS.some((m) => existsSync(path.resolve(dir, git(['rev-parse', '--git-path', m]))));
+  Boolean(git(['status', '--porcelain', '--untracked-files=normal'])) || IN_PROGRESS.some((m) => existsSync(path.resolve(dir, git(['rev-parse', '--git-path', m]))));
 const runHeads = (git, dir, branch) =>
   ['HEAD', ...(branch && git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], dir, { allowFail: true }) ? [`refs/heads/${branch}`] : [])];
 

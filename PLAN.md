@@ -1550,7 +1550,7 @@ Telegram, push происходит из `fsh publish`, а нажатие кно
 в изолированных каталогах, две задачи на одну ветку сериализуются локом, а `worktrees gc` чистит за
 собой.
 *Сделано:*
-- Инвентаризация и gc worktree в `src/worktrees.js`, `removeWorktree` расширен для projectDir, CLI `fsh worktrees list|gc` (`src/commands/worktrees.js`, `DEFAULTS.workspace.gcOlderThanDays = 7`), авто-gc в `cmdWatchDaemon`.
+- Инвентаризация и gc worktree в `src/worktrees.js`, `removeWorktree` расширен для projectDir, CLI `fsh worktrees list|gc` (`src/commands/worktrees.js`, `DEFAULTS.workspace.gcOlderThanDays = 7`), авто-gc в `cmdWatchDaemon`. *Дополнено по решению владельца 2026-12-24:* `workspace.cleanup` (чужие временные каталоги), `workspace.keepFailedWorktree`, а `task submit` убирает папку задачи.
 - Файловые локи в `src/locks.js` (`acquireLock`, `releaseLock`, `listLocks`, атомарный `openSync('wx')`), колонка `ЛОК` в `fsh queue list`.
 - Настраиваемый ретеншн ранов по возрасту и числу в `src/agent/journal.js` (`pruneRuns`, `createRun`, `DEFAULTS.journal`).
 - Воркер-цикл в `src/worker.js` (`takeJob`, `runWorker`, `concurrency`, `JOB_MAX_ATTEMPTS = 3`), функции `removeJob`/`updateJob` в `src/queue.js`, CLI `fsh worker [--once] [--concurrency N]` (`src/commands/worker.js`), интеграция в демон `watch --daemon` при `workers.enabled: true`.

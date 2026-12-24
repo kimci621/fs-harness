@@ -3,6 +3,7 @@ import { ISSUE_KEY, fieldByName, fieldIdByName, fieldText, keyFromBranch } from 
 import { judge, formatVerdict } from '../judge/index.js';
 import { buildAcceptancePayload } from '../judge/payload.js';
 import { makeGit } from '../workspace.js';
+import { cleanupTaskWorktrees } from '../worktrees.js';
 import { finish } from '../output.js';
 import { confirm } from '../ui.js';
 import { CliError } from '../errors.js';
@@ -253,6 +254,13 @@ async function submit(ctx, [maybeKey], opts) {
   const posted = existed ?? await postReview(ctx, { iid: mr.iid, mrUrl: mr.web_url, key, title: updated?.title ?? title }, opts);
   const mmNote = existed ? `уже есть: ${existed.post_url ?? existed.post_id}` : posted?.scenario || posted?.channel || '';
   steps.push({ step: 'Mattermost', ok: Boolean(posted?.ok), note: mmNote });
+  // Задача уже сдана: сбой уборки её не отменяет, но и не молчит.
+  try {
+    const dropped = cleanupTaskWorktrees({ projectDir: dir, branch, say: (note) => steps.push({ step: 'папка задачи', ok: true, note }) });
+    for (const d of dropped) steps.push({ step: 'папка задачи', ok: true, note: `убрана ${d}` });
+  } catch (err) {
+    steps.push({ step: 'папка задачи', ok: false, note: `не убрана: ${err.message}` });
+  }
   return { ...info, title: updated?.title ?? title, draft_removed: unDraft, jira: { from, to: now, transition: t?.name ?? null }, posted, steps };
 }
 

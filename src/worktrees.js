@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { GONE, WORKTREE_ROOT, makeGit, removeWorktree } from './workspace.js';
+import { GIT_MAX_BUFFER, GONE, WORKTREE_ROOT, dropFolder, makeGit, removeWorktree } from './workspace.js';
 import { RUNS_DIR, readMetas } from './agent/journal.js';
 import { hasLocalWork, saveLocalWork } from './left-work.js';
 import { stopLeft } from './tmp.js';
+import { expandHome } from './config.js';
+import { CliError } from './errors.js';
 
 // Знаком ли коммит нашему идущему рану по этому MR: с него начали или он есть в рабочей копии.
 // null - копии ещё нет, сравнивать не с чем.
@@ -292,4 +295,170 @@ export async function gcWorktrees({
     }
   }
   return deleted;
+}
+
+// Каталоги, в которых сейчас сидит любой наш процесс. Не узнали - ошибка: вслепую не удаляем.
+function busyDirs() {
+  const out = execFileSync('lsof', ['-a', '-d', 'cwd', '-u', String(process.getuid()), '-F', 'n'], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000, maxBuffer: GIT_MAX_BUFFER,
+    env: { ...process.env, LC_ALL: 'en_US.UTF-8' }, // в другой локали кириллица в путях приходит кодами
+  });
+  const dirs = out.split('\n').filter((l) => l.startsWith('n/')).map((l) => l.slice(1));
+  if (!dirs.length) throw new CliError('lsof не показал ни одного каталога, занятые папки не отличить от свободных.', 1, 'lsof_empty');
+  return dirs;
+}
+
+// Каталоги узнаём по номеру на диске: один и тот же бывает записан через ссылку и другим регистром букв.
+const inode = (p) => {
+  const st = statSync(p, { bigint: true, throwIfNoEntry: false });
+  return st && `${st.dev}:${st.ino}`;
+};
+
+// Сами каталоги и всё, что над ними: удаление любого из этих унесёт и их.
+function withParents(dirs) {
+  const ids = new Set();
+  const seen = new Set();
+  for (let dir of dirs) {
+    for (; !seen.has(dir); dir = path.dirname(dir)) {
+      seen.add(dir);
+      const id = inode(dir);
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+const listCopies = (git) => git(['worktree', 'list', '--porcelain']).split('\n\n').map((block) => ({
+  path: block.match(/^worktree (.+)$/m)?.[1],
+  branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1],
+}));
+
+// Что стоит за папкой перед удалением. Рабочие копии ищем на любой глубине: агенты кладут их и в игнорируемые каталоги.
+// keep - удаление унесёт незапушенное, запертую копию или репозиторий, на котором держится копия снаружи.
+// owners - чужие репозитории, где останутся записи об удалённых копиях.
+function inspect(dir) {
+  const id = inode(dir);
+  const inside = (p) => withParents([realpathSync(p)]).has(id);
+  const found = execFileSync('find', [dir, '-name', 'node_modules', '-prune', '-o', '-name', '.git', '-print0', '-prune'], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER,
+  });
+  const owners = new Set();
+  const keep = found.split('\0').filter(Boolean).map((p) => path.dirname(p)).some((repo) => {
+    if (hasLocalWork(repo)) return true;
+    const git = makeGit(repo);
+    if (existsSync(path.resolve(repo, git(['rev-parse', '--git-path', 'locked'])))) return true;
+    const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    if (!inside(common)) {
+      owners.add(common);
+      return false;
+    }
+    // Репозиторий уйдёт целиком: с остальными ветками и stash.
+    return git(['rev-list', '--count', '--exclude=refs/tags/*', '--all', '--not', '--remotes']) !== '0'
+      || listCopies(git).some((w) => existsSync(w.path) && !inside(w.path));
+  });
+  return { keep, owners };
+}
+
+// Каталог лежит внутри репозитория. Чистить такой можно, только если git игнорирует его целиком, вместе с содержимым.
+function belongsToRepo(dir) {
+  let up = realpathSync(dir);
+  while (!existsSync(path.join(up, '.git'))) {
+    if (up === path.dirname(up)) return false;
+    up = path.dirname(up);
+  }
+  const git = makeGit(dir);
+  try {
+    git(['check-ignore', '-q', '.']);
+    return git(['ls-files', '--cached', '--others', '--exclude-standard']) !== '';
+  } catch {
+    return true; // не игнорируется, или это внутренности .git
+  }
+}
+
+// В папке что-то меняли за последние days дней. Время самой папки правку файла поглубже не показывает.
+// Внутрь .git не смотрим: его обновляет даже наша же проверка git status.
+const changedInside = (dir, days) =>
+  execFileSync('find', [dir, '-name', '.git', '-prune', '-o', '-mmin', `-${Math.ceil(days * 24 * 60)}`, '-print', '-quit'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) !== '';
+
+function dropCopy(dir, owners) {
+  dropFolder(dir);
+  for (const repo of owners) {
+    try { makeGit(repo)(['worktree', 'prune']); } catch { /* папки уже нет, запись о ней уберёт сам git */ }
+  }
+}
+
+// Чистка каталогов вне WORKTREE_ROOT по правилам workspace.cleanup: {path, days}, путь может начинаться
+// с ~ или $TMPDIR. Убираем то, что не менялось days дней, не занято процессом и не хранит незапушенного.
+export function gcScratchPaths({
+  rules = [],
+  now = Date.now(),
+  dryRun = false,
+  say = () => {},
+  here = process.cwd(),
+  busy = null,
+} = {}) {
+  if (!rules.length) return [];
+  const inUse = withParents([...(busy ?? busyDirs()), here]);
+  const home = withParents([homedir()]);
+  const cleaned = [];
+  for (const rule of rules) {
+    const root = expandHome(String(rule?.path ?? '').replace(/^\$TMPDIR(?=\/|$)/, tmpdir()));
+    // Опечатка в правиле не должна стоить домашней папки или проекта.
+    if (!path.isAbsolute(root) || home.has(inode(root)) || !(typeof rule.days === 'number' && rule.days >= 0)) {
+      say(`⚠ workspace.cleanup: правило ${JSON.stringify(rule)} не выполняю, нужны полный path (не домашняя папка) и days числом.`);
+      continue;
+    }
+    if (!existsSync(root)) continue;
+    if (!statSync(root).isDirectory()) {
+      say(`⚠ workspace.cleanup: ${root} не каталог, правило не выполняю.`);
+      continue;
+    }
+    if (belongsToRepo(root)) {
+      say(`⚠ workspace.cleanup: ${root} - часть репозитория, правило не выполняю. Можно только каталог, который git игнорирует целиком.`);
+      continue;
+    }
+    for (const name of readdirSync(root)) {
+      const p = path.join(root, name);
+      try {
+        const st = lstatSync(p);
+        if (now - st.mtimeMs < rule.days * 24 * 3600 * 1000) continue;
+        // Остаток GONE проверять нечем и незачем: его работа уже проверена.
+        if (st.isDirectory() && !name.startsWith(GONE)) {
+          if (inUse.has(inode(p))) continue;
+          // У рабочей копии свежесть файлов не важна: незапушенное проверяется отдельно.
+          if (!existsSync(path.join(p, '.git')) && changedInside(p, rule.days)) continue;
+          const { keep, owners } = inspect(p);
+          if (keep) {
+            say(`⚠ В папке незапушенная работа или запертая копия. Не трогаю, разбери сам: ${p}`);
+            continue;
+          }
+          if (!dryRun) dropCopy(p, owners);
+        } else if (!dryRun) {
+          rmSync(p, { recursive: true, force: true });
+        }
+        cleaned.push({ path: p });
+      } catch (err) {
+        say(`⚠ Не удалось удалить ${p}: ${err.message}`);
+      }
+    }
+  }
+  return cleaned;
+}
+
+// Папки людей на ветке задачи, когда она ушла в ревью. Остаются занятые, запертые, с незапушенным и папки тредов bb.
+export function cleanupTaskWorktrees({ projectDir, branch, say = () => {} } = {}) {
+  const [, ...copies] = listCopies(makeGit(projectDir)); // первым git называет основной чекаут
+  const mine = copies.filter((w) => w.branch === branch && existsSync(w.path) && !w.path.includes('environment-git-worktree'));
+  if (!mine.length) return [];
+  const inUse = withParents(busyDirs());
+  return mine.map((w) => w.path).filter((dir) => {
+    if (inUse.has(inode(dir))) return false;
+    const { keep, owners } = inspect(dir);
+    if (keep) {
+      say(`⚠ В папке незапушенная работа или запертая копия, она остаётся: ${dir}`);
+      return false;
+    }
+    dropCopy(dir, owners);
+    return true;
+  });
 }

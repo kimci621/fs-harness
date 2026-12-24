@@ -95,6 +95,7 @@ export const DEFAULTS = {
     deps: { strategy: 'clone' },
     gcOlderThanDays: 7,
     keepFailedWorktree: true,
+    cleanup: [],
   },
   // Журнал ранов: ретеншн по числу и возрасту
   journal: { maxRuns: 50, maxAgeDays: 30 },
