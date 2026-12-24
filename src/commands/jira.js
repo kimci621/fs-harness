@@ -180,6 +180,8 @@ async function mine(j, filters, ctx) {
   return { ok: true, jql, issues: issues.map((i) => ({ ...brief(i), url: issueUrl(ctx, i.key) })) };
 }
 
+export const isReviewStatus = (name) => /(^|[\s_-])(ревью|review)$/i.test(String(name ?? '').trim());
+
 // Единственная запись в Jira. Спрашивает подтверждение и проверяет статус чтением.
 async function move(j, [key, ...words], ctx, { yes, asObject, dryRun } = {}) {
   const name = words.join(' ').trim();
@@ -188,6 +190,15 @@ async function move(j, [key, ...words], ctx, { yes, asObject, dryRun } = {}) {
   }
   const { transitions } = (await j.transitions(key)) ?? {};
   const t = pickTransition(transitions, name);
+  const targetName = t.to?.name ?? t.name;
+  if (isReviewStatus(targetName)) {
+    throw new CliError(
+      `В «${targetName}» задачу переводит fsh task submit ${key}, а не fsh jira move: он снимает черновик с MR, переводит Jira и пишет пост в канал.`
+        + ` Из другого каталога добавь --project-dir <каталог задачи>.`,
+      1,
+      'use_task_submit',
+    );
+  }
   const before = await j.issue(key);
   const from = before.fields?.status?.name ?? '—';
   if (dryRun) return { ok: true, dry_run: true, key, from, to: t.to?.name ?? t.name, transition: t.name };

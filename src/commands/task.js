@@ -168,7 +168,7 @@ async function submit(ctx, [maybeKey], opts) {
     const open = await ctx.g.listOpenMRs(ctx.repo, { source_branch: b });
     if (open?.[0]) { mr = open[0]; branch = b; break; }
   }
-  if (!mr) throw new CliError(`Нет открытого MR ни в "${taskBranch}", ни в "${head}": сначала fsh implement ${key} или fsh task push.`, 1, 'no_mr');
+  if (!mr) throw new CliError(`Нет открытого MR ни в "${taskBranch}", ни в "${head}": сначала fsh implement ${key} или fsh task push. Если MR в другом чекауте или проекте, передай --project-dir <каталог задачи>.`, 1, 'no_mr');
 
   const j = ctx.jira();
   const flow = ctx.cfg.taskFlow ?? {};
