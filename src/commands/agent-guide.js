@@ -128,7 +128,7 @@ fsh jira field FD-1234 Исполнитель me -y
 fsh jira move FD-1234 "В работе" -y
 fsh jira comment FD-1234 --file comment.md -y
 fsh jira parent FD-1234 FD-7147 -y
-fsh jira create FD Task "Заголовок" --component Frontend --file desc.md --parent FD-7147 --sprint 4176 --assignee me -y
+fsh jira create FD Task "Заголовок" --component Frontend --set "Нужен контент=Нет" --file desc.md --parent FD-7147 --sprint 4176 --assignee me -y
 
 Задача и MR:
 fsh task start FD-1234

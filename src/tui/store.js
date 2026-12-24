@@ -631,7 +631,7 @@ function issueDetails(item, full, comments, expand) {
   ];
 
   const sections = [
-    ['Описание', f.description ?? ''],
+    ['Описание', fieldText(f.description)],
     ['Technical details for QA', fieldText(fieldByName(full, 'Technical details for QA'))],
     ['Контент', fieldText(fieldByName(full, 'Контент'))],
     ['Комментарии', comments.map((c) => `@${c.author?.displayName ?? '?'} · ${humanize(c.created)}\n${c.body ?? ''}`).join('\n\n')],

@@ -317,7 +317,7 @@ async function review(ctx, [maybeKey], opts) {
   const commits = git(['log', '--oneline', `origin/${target}..HEAD`], dir, { allowFail: true });
 
   const f = issue.fields ?? {};
-  const goal = [`${key}: ${f.summary ?? ''}`, f.description ?? ''].join('\n\n').trim();
+  const goal = [`${key}: ${f.summary ?? ''}`, fieldText(f.description)].join('\n\n').trim();
   const payload = buildAcceptancePayload({
     goal,
     facts: {

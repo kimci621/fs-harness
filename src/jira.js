@@ -207,6 +207,10 @@ export function createJira({ baseUrl, email, token, fetchImpl = fetch, sleepMs =
     // Содержимое вложения. url берём из самого вложения (поле content): на Cloud и на
     // Server пути разные, а абсолютную ссылку Jira отдаёт сама.
     attachmentData: (url) => api(url, { raw: true, headers: { accept: '*/*' } }).then((r) => r.arrayBuffer()),
+
+    // Удаление вложения: нужно, чтобы новая версия файла заменяла старую, а не копилась рядом.
+    deleteAttachment: (id) =>
+      api(`/rest/api/2/attachment/${encodeURIComponent(id)}`, { method: 'DELETE', retries: 1, allow404: true }),
   };
 }
 
@@ -268,11 +272,54 @@ export function editValueFor(meta, option) {
 }
 
 // Значение поля Jira в строку: люди, опции, спринты и просто текст приходят по-разному.
+// Для чтения: переменные {{x}} со скобками, как в карточке. Править надо исходный текст поля, а не этот.
 export function fieldText(v) {
   if (v === null || v === undefined || v === '') return '';
   if (Array.isArray(v)) return v.map(fieldText).filter(Boolean).join(', ');
   if (typeof v === 'object') return v.displayName ?? v.name ?? v.value ?? v.key ?? v.accountId ?? '';
-  return String(v);
+  return showBraces(String(v));
+}
+
+// Jira wiki-разметка: {{x}} — моноширинный шрифт, в карточке от переменной остаётся голое x.
+// Обратный слеш Jira здесь не слушает, а HTML-сущность доходит до карточки скобкой.
+// Контент-менеджер копирует переменную глазами, поэтому скобки должны остаться видимыми.
+const WIKI_PLACEHOLDER = /\{\{[^{}\n]+\}\}/g;
+// Блоки {code} и {noformat}, внутри Jira показывает текст буквально. Переменная {{code}} - не блок.
+const WIKI_VERBATIM = /((?<!\{)\{(code|noformat)(?::[^}]*)?\}(?!\})[\s\S]*?(?<!\{)\{\2\}(?!\}))/;
+const placeholders = (s) => String(s).match(WIKI_PLACEHOLDER) ?? [];
+const escapePlaceholders = (s) =>
+  String(s).split(WIKI_VERBATIM).filter((_, i) => i % 3 !== 2)
+    .map((part, i) => (i % 2 ? part : part.replace(WIKI_PLACEHOLDER, (m) => m.replace(/\{/g, '&#123;').replace(/\}/g, '&#125;')))).join('');
+
+// Обратно только пары скобок вокруг переменной: одиночная экранированная скобка - чужой текст.
+const OPEN = String.raw`(?:\\?\{|&#123;|&#x7b;)`;
+const CLOSE = String.raw`(?:\\?\}|&#125;|&#x7d;)`;
+const HIDDEN_PLACEHOLDER = new RegExp(`${OPEN}{2}([^{}\\n]+?)${CLOSE}{2}`, 'gi');
+const showBraces = (s) => s.replace(HIDDEN_PLACEHOLDER, '{{$1}}');
+
+const HTML = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&amp;': '&', '&#123;': '{', '&#125;': '}' };
+function lostPlaceholders(source, rendered) {
+  if (typeof rendered !== 'string') return [];
+  const seen = placeholders(rendered.replace(/<[^>]+>/g, '').replace(/&(?:lt|gt|quot|amp|#123|#125);/g, (m) => HTML[m]));
+  return placeholders(source).filter((p) => {
+    const i = seen.indexOf(p);
+    return i < 0 || !seen.splice(i, 1);
+  });
+}
+
+// После записи before + текст в поля {поле: текст}: переменные, которые Jira спрятала, перезаписывает
+// с экранированием, before не меняет. Возвращает перечитанную задачу, null - переменных в текстах нет.
+export async function keepPlaceholders(j, key, texts, before = '') {
+  const mine = Object.entries(texts).filter(([, text]) => placeholders(text).length);
+  if (!mine.length) return null;
+  let after = await j.issue(key);
+  const hidden = mine.filter(([id, text]) => lostPlaceholders(showBraces(before) + text, after.renderedFields?.[id]).length);
+  if (!hidden.length) return after;
+  await j.updateIssue(key, Object.fromEntries(hidden.map(([id, text]) => [id, before + escapePlaceholders(text)])));
+  after = await j.issue(key);
+  const left = hidden.flatMap(([id, text]) => lostPlaceholders(text, after.renderedFields?.[id]));
+  if (left.length) throw new CliError(`Jira прячет переменные в ${key}: ${left.join(', ')}. Впиши их руками.`, 1, 'api_failed');
+  return after;
 }
 
 // Спринты задачи без закрытых: закрытые копятся годами и в карточке только шумят.

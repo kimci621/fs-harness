@@ -3,6 +3,7 @@ import path from 'node:path';
 import { expandHome } from '../config.js';
 import { humanize } from '../format.js';
 import { CliError } from '../errors.js';
+import { fieldText } from '../jira.js';
 
 export function readBackendRefs(runDir, { say } = {}) {
   if (!runDir) return [];
@@ -100,7 +101,7 @@ export const analyzeAction = {
         issue_key: issue.key,
         issue_summary: issue.fields?.summary ?? '',
         issue_status: issue.fields?.status?.name ?? '—',
-        issue_description: String(issue.fields?.description ?? '').trim() || 'Описания нет.',
+        issue_description: fieldText(issue.fields?.description).trim() || 'Описания нет.',
         issue_comments: formatComments(pre.comments),
         issue_url: pre.url,
         project_dir: pre.projectDir,

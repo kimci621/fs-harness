@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { ISSUE_KEY, createJira, editKind, editValueFor, fieldByName, fieldText, openSprints } from '../jira.js';
+import { ISSUE_KEY, createJira, editKind, editValueFor, fieldByName, fieldText, keepPlaceholders, openSprints } from '../jira.js';
 import { humanize, table, truncate } from '../format.js';
 import { finish } from '../output.js';
 import { confirm } from '../ui.js';
@@ -280,8 +280,10 @@ async function field(j, [key, name, ...words], ctx, opts = {}) {
   if (append && kind !== 'text' && kind !== 'editor') {
     throw new CliError(`--append только для текстовых полей, а "${meta1.name}" — ${kind}.`, 1, 'usage');
   }
-  const current = append ? fieldText((await j.issue(key)).fields?.[id]).replace(/\s+$/, '') : '';
-  const text = current ? `${current}\n${piece}` : piece;
+  // Дописываем к исходному тексту: разметка, которую писали не мы, остаётся как была.
+  const current = append ? String((await j.issue(key)).fields?.[id] ?? '').replace(/\s+$/, '') : '';
+  const before = current ? `${current}\n` : '';
+  const text = before + piece;
   const isUser = meta1.schema?.type === 'user' || meta1.schema?.items === 'user';
   const userOpts = isUser && !meta1.allowedValues?.length ? await userOptions(j, text, () => j.assignableUsers?.(key)) : null;
   const pickOpts = kind === 'team' ? await teamOptions(j, key.split('-')[0], id) : userOpts;
@@ -296,11 +298,13 @@ async function field(j, [key, name, ...words], ctx, opts = {}) {
     throw new CliError('Отменено.', 0, 'canceled');
   }
   await j.updateIssue(key, { [id]: value });
-  const after = await j.issue(key);
+  // Jira рендерит {{amount}} как моноширинный шрифт и прячет скобки: в карточке остаётся amount,
+  // и контент-менеджер уносит переменную без скобок.
+  const after = await keepPlaceholders(j, key, kind === 'text' || kind === 'editor' ? { [id]: piece } : {}, before) ?? await j.issue(key);
   const written = fieldText(after.fields?.[id]);
   if (!written) throw new CliError(`Jira приняла запись в "${meta1.name}", но при перечитывании поле пустое.`, 1, 'api_failed');
-  const attached = alsoAttach ? (await j.addAttachment(key, [{ name: basename(file), data: readFileSync(file) }])).map(attachBrief) : null;
-  return { ok: true, key, field: meta1.name, field_id: id, written, ...(attached ? { attached } : {}), url: issueUrl(ctx, key) };
+  const files = alsoAttach ? await replaceAttachments(j, key, [{ name: basename(file), data: readFileSync(file) }]) : {};
+  return { ok: true, key, field: meta1.name, field_id: id, written, ...files, url: issueUrl(ctx, key) };
 }
 
 // Русские имена системных полей: id у них одинаковые на любом инстансе, в отличие от customfield_*.
@@ -439,6 +443,7 @@ async function create(j, [project, type, ...words], ctx, opts = {}) {
   const description = file ? readText(file).trim() : '';
   const fields = { project: { key: project }, issuetype: { id: String(t.id) }, summary };
   if (description) fields.description = description;
+  const texts = {}; // поля из --set, где Jira может спрятать {{x}}; в описании это обычный моноширинный текст
   if (epic) fields.parent = { key: epic };
   // Спринт и исполнитель проверяются до POST: опечатка не должна оставить задачу сделанной наполовину.
   const sprintTo = sprintName ? await projectSprint(j, project, sprintName) : null;
@@ -489,6 +494,7 @@ async function create(j, [project, type, ...words], ctx, opts = {}) {
     const kind = editKind(meta1);
     if (!kind) throw new CliError(`Поле "${meta1.name}" fsh заполнить нечем: тип ${meta1.schema?.type}.`, 1, 'usage');
     fields[id] = shapeValue(meta1, kind, value);
+    if (kind === 'text' || kind === 'editor') texts[id] = value;
   }
 
   // Обязательные поля ловим до POST: Jira вернёт 400 с id полей, а человеку нужно имя и варианты.
@@ -509,6 +515,10 @@ async function create(j, [project, type, ...words], ctx, opts = {}) {
   }
   const res = await j.createIssue(fields);
   if (!res?.key) throw new CliError('Jira ответила без ключа задачи — создание под вопросом, проверь руками.', 1, 'api_failed');
+  await keepPlaceholders(j, res.key, texts).catch((err) => {
+    const left = sprintTo ? ` И поставь спринт: fsh jira sprint ${res.key} ${sprintTo.id} -y` : '';
+    throw new CliError(`Задача ${res.key} создана, второй раз не создавай. ${err.message}${left}`, 1, 'api_failed');
+  });
   // Спринт ставится уже созданной задаче: его сбой не должен выглядеть как «не создана».
   if (sprintTo) {
     await j.moveToSprint(sprintTo.id, [res.key]).catch((err) => {
@@ -531,6 +541,23 @@ const attachBrief = (a) => ({
   author: a.author?.displayName ?? '',
 });
 
+// Файл с тем же именем — это новая версия: старые копии удаляем. Иначе в задаче копится
+// шесть dict.csv, и контент-менеджеру не видно, какой из них брать. Удаляем после загрузки:
+// если она сорвётся, прошлая версия останется в задаче.
+async function replaceAttachments(j, key, files) {
+  const old = (await j.attachments(key)).filter((a) => files.some((f) => f.name === a.filename));
+  const added = await j.addAttachment(key, files);
+  if (!Array.isArray(added) || added.length !== files.length) {
+    throw new CliError(`Jira приняла не все вложения: отправлено ${files.length}, вернулось ${added?.length ?? 0}.`, 1, 'api_failed');
+  }
+  for (const a of old) {
+    await j.deleteAttachment(a.id).catch((err) => {
+      throw new CliError(`Файл уже загружен в ${key}, второй раз не загружай. Прошлая копия ${a.filename} осталась: ${err.message}`, 1, 'api_failed');
+    });
+  }
+  return { attached: added.map(attachBrief), ...(old.length ? { replaced: old.map(attachBrief) } : {}) };
+}
+
 // Запись 7. Вложения: без файлов — список, с файлами — аплоад, get — выгрузка на диск.
 async function attach(j, rest, ctx, opts = {}) {
   if (rest[0] === 'get') return attachGet(j, rest.slice(1), ctx, opts);
@@ -548,11 +575,7 @@ async function attach(j, rest, ctx, opts = {}) {
   if (!opts.yes && !opts.asObject && !confirm(`${key}: приложить ${names}? [y/N] `)) {
     throw new CliError('Отменено.', 0, 'canceled');
   }
-  const added = await j.addAttachment(key, files);
-  if (!Array.isArray(added) || added.length !== files.length) {
-    throw new CliError(`Jira приняла не все вложения: отправлено ${files.length}, вернулось ${added?.length ?? 0}.`, 1, 'api_failed');
-  }
-  return { ok: true, key, attached: added.map(attachBrief), url: issueUrl(ctx, key) };
+  return { ok: true, key, ...(await replaceAttachments(j, key, files)), url: issueUrl(ctx, key) };
 }
 
 // Выгрузка вложения. Имя файла из Jira — чужой ввод: берём только basename,
@@ -727,7 +750,7 @@ const parentOf = (issue) => {
   return p ? { key: p.key, summary: p.fields?.summary ?? '', type: p.fields?.issuetype?.name ?? '—' } : null;
 };
 const isEpic = (p) => p?.type?.toLowerCase() === 'epic';
-const textOrNull = (v) => (typeof v === 'string' && v.trim() ? v : null);
+const textOrNull = (v) => (typeof v === 'string' && v.trim() ? fieldText(v) : null);
 
 const epicRef = (p) => ({ key: p.key, summary: p.summary });
 
@@ -787,7 +810,7 @@ async function one(j, key, ctx) {
     ok: true,
     issue: {
       ...brief(issue),
-      description: issue.fields?.description ?? '',
+      description: fieldText(issue.fields?.description),
       assignee: issue.fields?.assignee?.displayName ?? null,
       reporter: issue.fields?.reporter?.displayName ?? null,
       parent,
@@ -859,6 +882,7 @@ function render(r, ctx) {
     console.log(`${r.key}: «${r.field}» ${r.dry_run ? 'не записано (dry-run)' : 'записано'}`);
     if (r.written) console.log(truncate(r.written.replace(/\n/g, ' '), 100));
     if (r.attached) console.log(`📎 вложением: ${r.attached.map((a) => a.filename).join(', ')}`);
+    if (r.replaced) console.log(`🗑 старых копий удалено: ${r.replaced.length}`);
     return;
   }
   if (r.saved) {
@@ -871,6 +895,7 @@ function render(r, ctx) {
     if (r.dry_run) return void console.log(`${r.key}: не приложено (dry-run): ${list.map((f) => f.name).join(', ')}`);
     const verb = r.attached ? 'приложено' : 'вложений';
     console.log(`${r.key}: ${verb} ${list.length}`);
+    if (r.replaced?.length) console.log(`🗑 старых копий удалено: ${r.replaced.length}`);
     console.log(table(list.map((a) => [a.id, truncate(a.filename, 50), kb(a.size), a.author, humanize(a.created)])));
     return;
   }

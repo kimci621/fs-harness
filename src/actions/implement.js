@@ -8,6 +8,7 @@ import { getTelegramTarget, postTelegram } from '../notify.js';
 import { branchFor, isProtected } from '../commands/task.js';
 import { readBackendRefs } from './analyze.js';
 import { CliError } from '../errors.js';
+import { fieldText } from '../jira.js';
 
 // Планировщик и исполнитель — разные профили: план на opus, реализация на opencode (deepseek flash).
 // Имена вынесены в константы, чтобы dry-run и декларация не разъезжались.
@@ -110,7 +111,7 @@ export const implementAction = {
         issue_key: issue.key,
         issue_summary: issue.fields?.summary ?? '',
         issue_status: pre.status,
-        issue_description: String(issue.fields?.description ?? '').trim() || 'Описания нет.',
+        issue_description: fieldText(issue.fields?.description).trim() || 'Описания нет.',
         issue_comments: formatComments(pre.comments),
         issue_url: pre.url,
         target_branch: pre.target,
@@ -150,7 +151,7 @@ export const implementAction = {
     // с текстом задачи. План — часть задания, а не отчёт агента, поэтому кладём в extra.
     judgePayload: ({ target: issue, plan, facts, agentText }) =>
       buildAcceptancePayload({
-        goal: [`${issue.key}: ${issue.fields?.summary ?? ''}`, String(issue.fields?.description ?? '').trim()].join('\n\n').trim(),
+        goal: [`${issue.key}: ${issue.fields?.summary ?? ''}`, fieldText(issue.fields?.description).trim()].join('\n\n').trim(),
         facts: { ...facts, diff: undefined, diff_title: undefined },
         extra: ['## План, по которому работал исполнитель', '', plan ?? '(план не сохранён)'].join('\n'),
         diff: facts.diff,

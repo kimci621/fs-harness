@@ -166,7 +166,7 @@ fsh jira field FD-7647 "Контент" --file new.txt --append            # д�
 fsh jira field FD-7647 Исполнитель me          # пользователь — по имени, me или accountId; Исполнитель/Описание/Метки/Приоритет/Автор — алиасы
 fsh jira parent FD-7647 FD-7147                # привязать к эпику (читает обратно и сверяет)
 fsh jira attach FD-7647                        # список вложений
-fsh jira attach FD-7647 скрин.png              # аплоад
+fsh jira attach FD-7647 скрин.png              # аплоад; файл с тем же именем заменяется новым
 fsh jira attach get FD-7647 --out ./вложения   # выгрузить всё (или одно по имени/id)
 fsh jira create FD Task "Починить оплату"      # создать задачу (тип ищется по createmeta)
 fsh jira create FIT Task "Починить оплату" --component Frontend --set "Нужен контент=Нет" --file desc.md --team Growth --parent FIT-7 --assignee me
