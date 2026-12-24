@@ -151,14 +151,32 @@ export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleep
   };
 }
 
-// Сообщение о том, что задача уехала в ревью. Первой строчкой — заголовок задачи (как в GitLab),
-// затем ссылки на MR и Jira.
-export function reviewMessage({ iid, mrUrl, key, issueUrl, title }) {
+// Имя проекта из ссылки на MR: сегмент пути перед /-/merge_requests/<iid>.
+export function mrProject(mrUrl) {
+  const m = String(mrUrl ?? '').match(/\/([^/]+)\/-\/merge_requests\/\d+/);
+  return m ? m[1] : '';
+}
+
+// Сообщение о том, что задача уехала в ревью.
+// links — строка задачи и строка MR с именем проекта (бэкенд);
+// title (по умолчанию) — заголовок задачи как в GitLab, затем • MR и • Jira (фронтенд).
+export function reviewMessage({ iid, mrUrl, key, issueUrl, title, format = 'title' }) {
+  if (format !== 'title' && format !== 'links') {
+    throw new CliError(`Неизвестный формат сообщения "${format}": нужен title или links.`, 1, 'config_invalid');
+  }
   const lines = [];
-  const cleanTitle = String(title ?? '').replace(/^\s*(draft|wip):\s*/i, '').trim();
-  if (cleanTitle) lines.push(cleanTitle);
-  if (iid && mrUrl) lines.push(`• MR: ${mrUrl}`);
-  if (key && issueUrl) lines.push(`• Jira ${key} ${issueUrl}`);
+  if (format === 'links') {
+    if (key && issueUrl) lines.push(`task: ${issueUrl}`);
+    if (iid && mrUrl) {
+      const project = mrProject(mrUrl);
+      lines.push(project ? `mr ${project}: ${mrUrl}` : `mr: ${mrUrl}`);
+    }
+  } else {
+    const cleanTitle = String(title ?? '').replace(/^\s*(draft|wip):\s*/i, '').trim();
+    if (cleanTitle) lines.push(cleanTitle);
+    if (iid && mrUrl) lines.push(`• MR: ${mrUrl}`);
+    if (key && issueUrl) lines.push(`• Jira ${key} ${issueUrl}`);
+  }
   if (!lines.length) throw new CliError('Нечего отправлять: нет ни MR, ни задачи.', 1, 'usage');
   return lines.join('\n');
 }

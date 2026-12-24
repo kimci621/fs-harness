@@ -158,8 +158,9 @@ export const DEFAULTS = {
   // allowed_user_ids пуст — бот не стартует: пустой список это «никто», не «все».
   telegram: { chat_id: '', bot_token: '', allowed_user_ids: [], approvals: false },
   // Сообщения в рабочие чаты от имени человека. channels — канал на сценарий: ключ сценария
-  // (review) → id канала. Пусто — команда mm просто не настроена.
-  mattermost: { baseUrl: '', channels: {} },
+  // (review) → id канала. reviewFormat — вид сообщения сценария review: title (заголовок и
+  // ссылки списком) или links (две строки task и mr). Пусто — команда mm просто не настроена.
+  mattermost: { baseUrl: '', channels: {}, reviewFormat: 'title' },
   // Судья сменный, и профиль выбирается на каждую роль отдельно: роли различаются
   // по цене на порядки. Список у роли — фолбэк: первый ответивший выигрывает.
   judge: {

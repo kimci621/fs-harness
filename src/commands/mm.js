@@ -164,16 +164,23 @@ async function review(ctx, [maybeKey], opts) {
 // Общая точка сценария: зовут и `fsh mm review`, и `fsh task push --post`.
 // --channel подменяет канал разово: проверить формат в личке, не трогая общий чат.
 export async function postReview(ctx, { iid, mrUrl, key, title }, opts = {}) {
+  const format = ctx.cfg.mattermost?.reviewFormat ?? 'title';
   let mrTitle = title;
-  if (!mrTitle && iid && ctx.g?.getMR) {
+  if (format === 'title' && !mrTitle && iid && ctx.g?.getMR) {
     try {
-      const mr = await ctx.g.getMR(ctx.repo, iid);
-      mrTitle = mr?.title;
+      mrTitle = (await ctx.g.getMR(ctx.repo, iid))?.title;
     } catch {
-      // игнорируем ошибку получения MR
+      // заголовок MR не обязателен: без него сообщение уйдёт со ссылками
     }
   }
-  const text = reviewMessage({ iid, mrUrl, key, issueUrl: key ? issueUrl(ctx, key) : '', title: mrTitle });
+  const text = reviewMessage({
+    iid,
+    mrUrl,
+    key,
+    issueUrl: key ? issueUrl(ctx, key) : '',
+    title: mrTitle,
+    format,
+  });
   return send(ctx, resolveChannel(ctx.cfg, opts.channel || 'review'), text, opts);
 }
 
