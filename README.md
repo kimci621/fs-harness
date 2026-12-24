@@ -478,6 +478,7 @@ fsh mm review FD-7655           # «задача уехала в ревью» в
 fsh task push --post            # то же самое сразу после пуша
 fsh mm reply FD-7655 "поправил" # ответ в тред этой задачи в канале review
 fsh mm post @ник "текст"         # в личку
+fsh mm post @ник "вопрос" --wait # и сразу ждать ответа, как fsh wait add mm
 fsh mm thread <permalink> --last 20   # последние 20 сообщений треда (--since 2026-11-18 — с даты)
 fsh mm edit <permalink> --file new.md # поправить свой пост
 fsh mm delete <permalink> -y         # удалить свой пост, необратимо

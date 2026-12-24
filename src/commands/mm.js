@@ -8,13 +8,14 @@ import { finish } from '../output.js';
 import { table } from '../format.js';
 import { confirm, promptSecret } from '../ui.js';
 import { CliError } from '../errors.js';
+import { cmdWait } from '../waits.js';
 
 // fsh mm login|whoami|channels|post|review|reply|thread|search|react — сообщения в Mattermost от имени человека.
 // Сценарий здесь один (review): канал на сценарий берётся из mattermost.channels.
 const MM_USAGE = [
-  'fsh mm post <сценарий|канал|@ник> "<текст>" -y',
+  'fsh mm post <сценарий|канал|@ник> "<текст>" [--wait [--note текст] [--continue]] -y',
   'fsh mm review [KEY] -y',
-  'fsh mm reply <KEY|permalink> "<текст>" -y',
+  'fsh mm reply <KEY|permalink> "<текст>" [--wait --from ник [--note текст] [--continue]] -y',
   'fsh mm thread <permalink|id поста> [--last N] [--since <ISO-время>]',
   'fsh mm search "<слова>"',
   'fsh mm react <permalink|id поста> <эмодзи>',
@@ -43,6 +44,17 @@ export async function cmdMM(ctx, args, opts = {}) {
                   : sub === 'edit' ? await edit(ctx, rest, opts)
                     : sub === 'delete' ? await del(ctx, rest, opts)
                   : (() => { throw new CliError(`Использование: fsh mm <подкоманда>\n${MM_USAGE}`, 1, 'usage'); })();
+
+  // --wait: ожидание ответа ставится той же командой, что и отправка, чтобы его не забыть.
+  if (opts.wait && (sub === 'post' || sub === 'reply') && !result.dry_run) {
+    const from = opts.from ?? (rest[0]?.startsWith('@') ? rest[0].slice(1) : undefined);
+    const ref = result.post_url ?? result.post_id;
+    try {
+      result.wait = (await cmdWait(ctx, ['add', 'mm', ref], { ...opts, from })).added;
+    } catch (err) {
+      throw new CliError(`Сообщение уже отправлено, второй раз не шли${ref ? `: ${ref}` : ''}. Ожидание не поставлено: ${err.message} Поставь отдельно: fsh wait add mm ${ref ?? '<ссылка на сообщение>'}`, 1, err.code ?? 'wait_failed');
+    }
+  }
 
   if (opts.asObject) return result;
   if (opts.json) finish(true, result);
@@ -378,4 +390,5 @@ function render(r) {
   }
   const thread = r.root_id ? `, тред ${r.root_id}` : '';
   console.log(`${r.dry_run ? '📝 план' : '✅ отправлено'} → ${r.post_url || `${r.scenario || r.channel}${thread}`}\n${r.text}`);
+  if (r.wait) console.log(`⏳ ждём ответа${r.wait.from ? ` от ${r.wait.from}` : ''}: fsh wait rm ${r.wait.id}`);
 }
