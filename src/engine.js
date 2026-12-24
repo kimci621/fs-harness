@@ -366,6 +366,14 @@ export function runAction(spec, ctx, input, opts = {}) {
     }
   }
 
+  // Папка упавшего рана остаётся, если так настроено (по умолчанию) или её ещё можно доиграть, пересудить, допушить.
+  function worthKeeping(err) {
+    if (opts.keepWorktree || opts.cfg?.workspace?.keepFailedWorktree !== false) return true;
+    if ((meta?.isolation ?? a.isolation) !== 'ephemeral-worktree') return true;
+    const code = String(err.code ?? '');
+    return ac.signal.aborted || publishing || RESUMABLE.includes(code) || (currentPhase === 'judge' && code !== 'judge_rejected');
+  }
+
   async function go() {
     try {
       ac.signal.throwIfAborted();
@@ -477,6 +485,13 @@ export function runAction(spec, ctx, input, opts = {}) {
       patchRunMeta(runDir, { state: 'done', pid: null, error: null, agent_cost: x.agentCost ?? null });
       saveArtifact(runDir, 'result.json', res);
       return res;
+    } catch (err) {
+      if (keep && !worthKeeping(err)) {
+        keep = keepAfterDrop();
+        const bundle = path.join(runDir.dir, 'left.bundle');
+        if (!keep) err.message = err.message.replace(`Worktree сохранён: ${ws.dir}`, existsSync(bundle) ? `Папка удалена, работа в ${bundle}` : 'Папка удалена, незапушенного в ней не было');
+      }
+      throw err;
     } finally {
       // Без return: он проглатывал летящее исключение и действие возвращало undefined.
       if (ws && dropped() && (meta?.isolation ?? a.isolation) === 'ephemeral-worktree') keep = keepAfterDrop();

@@ -94,6 +94,7 @@ export const DEFAULTS = {
     root: '~/.local/state/fs-harness/worktrees',
     deps: { strategy: 'clone' },
     gcOlderThanDays: 7,
+    keepFailedWorktree: true,
   },
   // Журнал ранов: ретеншн по числу и возрасту
   journal: { maxRuns: 50, maxAgeDays: 30 },
