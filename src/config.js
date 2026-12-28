@@ -118,7 +118,7 @@ export const DEFAULTS = {
     ],
   },
   // fsh up на старте зовёт в этих репозиториях fsk sync (скиллы из fsk.toml). Пустой список - выключено.
-  skillSync: { repos: ['~/Projects/fitstars-frontend', '~/Projects/fitstars-nuxt'] },
+  skillSync: { repos: ['~/Projects/fitstars-frontend'] },
   // Починка CI: сколько раз ci-fix возьмётся за один и тот же MR, прежде чем отдать его человеку.
   ci: { maxRetries: 2 },
   // Кросс-ревью (скилл my-review) перед пушем: порог, ниже которого правка его не ждёт.
