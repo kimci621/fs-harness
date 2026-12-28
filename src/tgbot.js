@@ -239,6 +239,9 @@ export function formatWatchEvent(e, repo) {
 }
 
 // Итог resolve-all по одному MR после нажатия кнопки.
+// Тред, где решает владелец, одной строкой: место и суть.
+export const ownerLine = (t) => `${t.where ? `${t.where}: ` : ''}${truncate(String(t.ask ?? t.notes.at(-1)?.body ?? '').replace(/\s+/g, ' '), 200)}`;
+
 export function formatResolveAllTelegram(res, iid) {
   const e = (res?.mrs ?? []).find((m) => m.iid === iid);
   if (!e) return `✅ !${iid}: работы нет — тредов, конфликта и отставания уже нет.`;
@@ -251,6 +254,7 @@ export function formatResolveAllTelegram(res, iid) {
     // Кросс-ревью пуш не блокирует, но молчать о непрогоне нельзя (дизайн §D).
     if (s.cross_review?.skipped) lines.push(`${name}: кросс-ревью не прогнано: ${escapeHtml(truncate(String(s.cross_review.skipped).split('\n')[0], 200))}`);
   }
+  for (const t of e.threads.owner ?? []) lines.push(`🙋 решить тебе: ${escapeHtml(ownerLine(t))}`);
   if (e.error) lines.push(escapeHtml(e.error));
   return lines.join('\n');
 }

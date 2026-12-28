@@ -83,13 +83,18 @@ function edit(stateRoot, key, change, { now = Date.now(), keepState = false } = 
   throw new CliError(`beads: дело ${key} всё время меняет кто-то ещё, правка не записана.`, 1, 'beads_failed');
 }
 
+// Кто просил из чата и ещё без ответа: просьб об одном и том же бывает несколько, ответ нужен в каждый тред.
+export const unanswered = (job) => (job.chats ?? [job.chat]).filter((c) => c && !job.answered?.includes(c.post));
+const withChats = (cur, job) => (job.chat || job.chats
+  ? { chats: [...new Map([...unanswered(cur), ...unanswered(job)].map((c) => [c.post, c])).values()] } : {});
+
 // Ставит дело. fresh - событие (новая реплика, новый конфликт): счёт попыток с нуля, берём сразу.
 // Без fresh - сверка со снимком: ждущее и начатое не трогаем, сделанное с тем же отпечатком - тоже.
 export function putJob(stateRoot, job, { now = Date.now(), fresh = true } = {}) {
   const expired = (had) => Date.parse(had.expires_at) <= now;
   const settled = (had) => !fresh && !expired(had) && (had.status !== 'done' || had.print === job.print);
   const start = { ...job, status: 'wait', attempts: 0, next_at: now, closed: null, abandoned: null, expires_at: expires(now) };
-  const first = { ...start, rev: 1, created_at: new Date(now).toISOString() };
+  const first = { ...start, ...withChats({}, job), rev: 1, created_at: new Date(now).toISOString() };
 
   const had = findJob(stateRoot, job.key, { now });
   if (had && settled(had)) return false;
@@ -98,7 +103,7 @@ export function putJob(stateRoot, job, { now = Date.now(), fresh = true } = {}) 
     if (settled(cur)) return null;
     if (expired(cur)) return first;
     // Начатое остаётся начатым: разбор нового события пойдёт следом за текущим.
-    return { ...cur, ...start, rev: cur.rev + 1, ...(cur.status === 'work' ? { status: 'work' } : {}) };
+    return { ...cur, ...start, ...withChats(cur, job), rev: cur.rev + 1, ...(cur.status === 'work' ? { status: 'work' } : {}) };
   }, { now }));
 }
 

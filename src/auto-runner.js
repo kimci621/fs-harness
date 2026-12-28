@@ -1,4 +1,4 @@
-import { autoJobs, claimJob, closeJob, failJob, LANES, nextJob, recordStep, releaseJobs, returnJob, subjectOf, wakeJob, wakeLimited, WIDTH } from './auto-queue.js';
+import { autoJobs, claimJob, closeJob, failJob, LANES, nextJob, recordStep, releaseJobs, returnJob, subjectOf, unanswered, wakeJob, wakeLimited, WIDTH } from './auto-queue.js';
 import { askOwner, currentAsk, listAsks, sendAsk, UNTIL_ANSWER } from './asks.js';
 import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
@@ -98,7 +98,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       } else if (tell) {
         text = `${err.report ?? `❌ ${escapeHtml(job.title || job.key)}: ${escapeHtml(err.message)}`}\n\n🙋 Сбой ${attempts}-й раз подряд. Следующая попытка ${hhmm(next_at)}, продолжу сам, пока не получится.`;
       }
-      if (tell && job.chat && !job.answered?.includes(job.chat.post)) await sayInThread(makeCtx(cfg), job.chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
+      for (const chat of tell ? unanswered(job) : []) await sayInThread(makeCtx(cfg), chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
       if (text) await say(cfg, text, tell ? retryButtons(cfg, job) : undefined).catch((e) => log(`${cfg.repo}: сообщение о сбое не ушло - ${e.message}`));
     }
   }

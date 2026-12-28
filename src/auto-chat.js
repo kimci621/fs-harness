@@ -7,7 +7,7 @@ import { expandHome } from './config.js';
 import { CliError } from './errors.js';
 import { escapeHtml } from './tgbot.js';
 import { truncate } from './format.js';
-import { findJob, putJob, recordStep } from './auto-queue.js';
+import { putJob, recordStep, unanswered } from './auto-queue.js';
 import { isMain } from './epics.js';
 import { activeLimit } from './limits.js';
 import { renderTemplate } from './prompts.js';
@@ -25,6 +25,15 @@ export const chatRef = (post) => ({ channel: post.channel_id, root: post.root_id
 
 export async function sayInThread(ctx, chat, text) {
   for (const chunk of splitMessage(text)) await ctx.mm().post(chat.channel, chunk, { rootId: chat.root });
+}
+
+// Ответ каждому, кто просил, по одному разу: повтор после сбоя идёт только к тем, кому ещё не ушло.
+export async function answerChats(job, { ctx, stateRoot, signal, now, log, retryMs }, text) {
+  for (const chat of [...new Map(unanswered(job).map((c) => [c.root, c])).values()]) {
+    await sayInThread(ctx, chat, text);
+    job.answered = [...(job.answered ?? []), ...unanswered(job).filter((c) => c.root === chat.root).map((c) => c.post)];
+    await recordStep(stateRoot, job, { answered: job.answered }, { signal, now, log, retryMs });
+  }
 }
 
 // Просьба живого человека не пропадает молча: он знает, что ждать нечего, и к кому идти.
@@ -88,14 +97,15 @@ const SEND = 'Отправить';
 
 // Чужой MR по просьбе из чата: посмотреть, спросить владельца, оставить треды, ответить автору.
 // Замечания уходят коллеге от имени владельца, поэтому без его «да» не публикуется ничего. Апрув - тоже за ним.
-export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask, log, retryMs }, { skill = runSkill, exec = promisify(execFile), run = runActionCLI } = {}) {
+export async function reviewJob(job, api, { skill = runSkill, exec = promisify(execFile), run = runActionCLI } = {}) {
+  const { cfg, ctx, signal, stateRoot, ask, log, retryMs } = api;
   const mr = await ctx.g.getMR(ctx.repo, job.iid);
   const title = `!${job.iid} ${escapeHtml(mr.title)}`;
   if (mr.author?.username === (await ctx.g.me())?.username) {
     return { text: `🙋 В чате просят посмотреть твой же MR ${title}. Ответь сам: ${await link(ctx, job.chat)}`, own: mr };
   }
   if (mr.state !== 'opened') {
-    await sayInThread(ctx, job.chat, `MR уже ${mr.state === 'merged' ? 'влит' : 'закрыт'}, смотреть нечего.\n${mr.web_url}`);
+    await answerChats(job, api, `MR уже ${mr.state === 'merged' ? 'влит' : 'закрыт'}, смотреть нечего.\n${mr.web_url}`);
     return {};
   }
   const projectDir = expandHome(cfg.projectDir);
@@ -123,7 +133,7 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask, log, re
     // Треды уже в MR: если упадёт ответ в чат, повтор не должен написать общий комментарий второй раз.
     await recordStep(stateRoot, job, { posted: job.rev }, { signal, log, retryMs });
   }
-  await sayInThread(ctx, job.chat, `${findings.length ? `Посмотрел, написал в MR: ${count}.` : 'Посмотрел, замечаний нет.'}\n${mr.web_url}`);
+  await answerChats(job, api, `${findings.length ? `Посмотрел, написал в MR: ${count}.` : 'Посмотрел, замечаний нет.'}\n${mr.web_url}`);
   return { text: `👀 Ревью ${title} отправил: ${count}. Апрув за тобой: ${mr.web_url}`, result: { review: mr.web_url, sent: true } };
 }
 
@@ -133,13 +143,10 @@ export async function reviewOrFix(job, api, deps) {
   const { cfg, ctx, stateRoot, now } = api;
   // MR из главной ветки ведёт человек: в главные ветки режим не пишет.
   if (res.own?.state !== 'opened' || isMain(res.own.source_branch ?? '', cfg.targetBranch)) return res;
-  const key = `mr:${ctx.repo}!${job.iid}`;
-  const had = findJob(stateRoot, key, { now: now() });
   putJob(stateRoot, {
-    key, kind: 'mr', lane: 'mr', project: job.project, repo: ctx.repo, iid: job.iid,
+    key: `mr:${ctx.repo}!${job.iid}`, kind: 'mr', lane: 'mr', project: job.project, repo: ctx.repo, iid: job.iid,
     title: `!${job.iid} ${res.own.title}`, url: res.own.web_url, asked: true,
-    // Просить могли в двух тредах: ответ нужен в каждом.
-    chat: job.chat, chats: [...(had?.chats ?? []).filter((c) => !had.answered?.includes(c.post)), job.chat],
+    chat: job.chat, chats: unanswered(job),
   }, { now: now() });
   return { result: { review: 'own' } };
 }

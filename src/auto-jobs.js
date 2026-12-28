@@ -2,8 +2,8 @@ import { cmdResolveAll } from './commands/resolve-all.js';
 import { escapeHtml, formatResolveAllTelegram } from './tgbot.js';
 import { SELF } from './actions/threads.js';
 import { dropAsk, UNTIL_ANSWER } from './asks.js';
-import { sayInThread } from './auto-chat.js';
-import { recordStep } from './auto-queue.js';
+import { answerChats } from './auto-chat.js';
+import { recordStep, unanswered } from './auto-queue.js';
 import { CliError } from './errors.js';
 import { truncate } from './format.js';
 
@@ -76,28 +76,21 @@ export async function resolveMrJob(job, api, resolveAll = cmdResolveAll) {
   // Ответы по тредам забираем до работы: иначе агент начал бы без них.
   if ((await askThreads(decisions.asked, decisions, ask, job.url)).fresh) await save({ decisions });
   // В чате просили разобрать комментарии: каждому просившему один ответ в его тред.
-  let answered = job.answered ?? [];
-  let chats = (job.chats ?? []).filter((c) => !answered.includes(c.post));
+  let left = unanswered(job);
   let chatError = null;
   for (;;) {
     const res = await resolveAll(ctx, {
-      only: [job.iid], yes: true, asObject: true, signal, crossReview: true, gates: true, limitsRoot: stateRoot, decisions, quiet: chats.length > 0,
+      only: [job.iid], yes: true, asObject: true, signal, crossReview: true, gates: true, limitsRoot: stateRoot, decisions, quiet: left.length > 0,
     });
     const entry = (res?.mrs ?? []).find((m) => m.iid === job.iid);
     const owner = entry?.threads?.owner ?? [];
-    if (chats.length && entry?.threads?.replied?.length) {
-      const text = chatText(entry.threads.answers ?? [], owner.length, job.url);
-      for (const chat of [...new Map(chats.map((c) => [c.root, c])).values()]) {
-        try {
-          await sayInThread(ctx, chat, text);
-          const same = chats.filter((c) => c.root === chat.root).map((c) => c.post);
-          answered = [...answered, ...same];
-          chats = chats.filter((c) => c.root !== chat.root);
-          await save({ answered });
-        } catch (err) {
-          if (signal?.aborted) throw err;
-          chatError = err.message;
-        }
+    if (left.length && entry?.threads?.replied?.length) {
+      try {
+        await answerChats(job, api, chatText(entry.threads.answers ?? [], owner.length, job.url));
+        left = [];
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        chatError = err.message;
       }
     }
     const failed = resolveFailure(res, job.iid);
@@ -112,14 +105,16 @@ export async function resolveMrJob(job, api, resolveAll = cmdResolveAll) {
     for (const t of decisions.asked) {
       if (!owner.some((o) => o.mark === t.mark)) dropAsk(stateRoot, `${job.key}#thread:${t.mark}:${decisions.threads[t.mark]?.length ?? 0}`);
     }
+    // Сначала запись, потом вопрос: оборвётся между ними - тред не достанется агенту без ответа.
+    if (owner.length || decisions.asked.length) await save({ decisions: { ...decisions, asked: owner } });
     const { fresh, waiting } = await askThreads(owner, decisions, ask, job.url);
-    if (fresh || waiting) await save({ decisions });
+    if (fresh) await save({ decisions });
     if (fresh) continue;
     const report = formatResolveAllTelegram(res, job.iid);
     if (waiting) throw Object.assign(waiting, { note: entry.threads.status === 'done' ? report : null });
     let missed = '';
-    if (chats.length) {
-      await save({ answered: [...answered, ...chats.map((c) => c.post)] });
+    if (left.length) {
+      await save({ answered: [...(job.answered ?? []), ...left.map((c) => c.post)] });
       missed = `\n🙋 В чате писали про комментарии к этому MR, а ответа туда я не отправил: ${chatError ? escapeHtml(chatError) : 'отвечать в тредах мне было нечего'}. Посмотри сам.`;
     }
     // Работы не нашлось, и человек её не ждал (дело положила сверка) - молчим.

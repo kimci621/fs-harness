@@ -17,7 +17,7 @@ import { conflictAction } from '../src/actions/conflict.js';
 import { openThreads, parseReplies, SELF, threadMark, threadsAction } from '../src/actions/threads.js';
 import { Verdict } from '../src/judge/schema.js';
 import { showToast } from '../src/toast.js';
-import { sendApprovalRequest } from '../src/tgbot.js';
+import { formatResolveAllTelegram, sendApprovalRequest } from '../src/tgbot.js';
 
 // Где агенту нужен владелец: вопрос сразу, тост и Telegram, до ответа не повторяем.
 const DAY = 86_400_000;
@@ -280,9 +280,8 @@ test('«оставила комментарии» по моему MR: чинит
   const state = { run: () => ({ replied: ['d'], answers: ['Не меняю: так в макете'], owner: [ownerThread] }) };
   const b = threadBench(root, state, posts);
   putJob(root, asks('p1', 'r1'), { now: b.clock });
+  putJob(root, asks('p2', 'r2'), { now: b.clock });
   await b.go();
-  // Обе просьбы попадают в одно дело MR.
-  await reviewOrFix({ ...asks('p2', 'r2'), rev: 1 }, { cfg: {}, stateRoot: root, now: () => b.clock, ctx: { repo: 'team/front', cfg: { mattermost: { baseUrl: 'x' } }, mm: () => ({}), g: { getMR: async () => mine(), me: async () => ({ username: 'me' }) } } });
   await b.go(1000);
   const text = 'Разобрал комментарии в MR: https://gl/7\n- Не меняю: так в макете\nОсталось тредов: 1, отвечу в них отдельно.';
   assert.deepEqual(posts, [['r1', text], ['r2', text]]);
@@ -335,6 +334,21 @@ test('«Отвечу сам»: агент этот тред не получае�
   assert.deepEqual(seen, [[[], null], [['t1:1'], null], [[], [SELF]]]);
   assert.equal(b.job().status, 'done');
 }));
+
+test('тред закрыли без ответа владельца: вопрос снят и больше не приходит', tmp(async (root) => {
+  let owner = [ownerThread];
+  const b = bench(root, { mr: (j, api) => resolveMrJob(j, api, async () => mrRes({ threads: { status: 'skipped', owner } })) });
+  putJob(root, job, { now: b.clock });
+  await b.go();
+  owner = [];
+  for (const print of ['a', 'b']) { putJob(root, { ...job, print }, { now: b.clock }); await b.go(1000); }
+  assert.deepEqual([b.toasts.length, b.open().length, b.job().status], [1, 0, 'done']);
+}));
+
+test('ручной resolve-all: тред, где решает владелец, виден в итоге', () => {
+  const text = formatResolveAllTelegram(mrRes({ threads: { status: 'done', replied: [], owner: [{ ...ownerThread, ask: 'Какой <срок>?' }] } }), 7);
+  assert.match(text, /решить тебе: a\.vue:3: Какой &lt;срок&gt;\?/);
+});
 
 test('обычный 429 от соседнего рана не снимает вопрос о лимите; свой текст - «пробуй»', tmp(async (root) => {
   const b = bench(root, {});

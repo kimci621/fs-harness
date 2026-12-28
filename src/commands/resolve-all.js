@@ -14,6 +14,7 @@ import { makeGit } from '../workspace.js';
 import { makeLogger, finish } from '../output.js';
 import { confirm } from '../ui.js';
 import { CliError } from '../errors.js';
+import { ownerLine } from '../tgbot.js';
 
 // Конфликт и отставание считаем локально, как conflict: поле GitLab при "unchecked" врёт.
 export function gitProbe(projectDir) {
@@ -146,6 +147,7 @@ function summary(e, log) {
     if (s.error) log(`     ${name}: ${s.error.split('\n')[0]}${s.phase ? ` (фаза ${s.phase})` : ''}`);
     if (s.hint) log(`     дальше: ${s.hint}`);
   }
+  for (const t of e.threads.owner ?? []) log(`     🙋 решить тебе: ${ownerLine(t)}`);
   if (e.error) log(`     ${e.error}`);
 }
 
