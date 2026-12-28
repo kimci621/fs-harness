@@ -74,6 +74,7 @@ src/pause.js            стоп-файл ~/.local/state/fs-harness/PAUSE: isPau
 src/actions/urgent-fix.js срочная правка по посту из Mattermost: ветка своего MR или fix/<KEY>-<слаг>, кросс-ревью, checks, судья acceptance, push, MR и ответ в тред; makeRunFix - мост от слушателя
 src/prompts/voice.md    манера речи владельца: подставляется переменной voice в любой промпт, который её объявил (prompts.js: voiceText)
 src/branch-sync.js      fast-forward главных веток (dev/master/main) репозиториев из branchSync.repos: merge --ff-only в выписанном worktree, fetch <ветка>:<ветка> в невыписанную
+src/skill-sync.js       fsk sync --strict в репозиториях из skillSync.repos: один раз на старте fsh up, после веток; fsk необязателен
 src/commands/watch.js   fsh watch: один опрос и сообщение на MR с кнопкой fix, --daemon (цикл по всем проектам, только уведомления), install (печать launchd/systemd-юнита)
 src/agents.js           профили агента: имя → bin/args/env/keyFile, ключ читается при запуске
 src/agent/spawn.js      запуск агента процессом: промпт в stdin, стрим строк, abort, SIGTERM→SIGKILL, своя TMPDIR
