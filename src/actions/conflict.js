@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { expandHome } from '../config.js';
-import { ensureMRPipeline, findJob, startJob } from '../pipeline.js';
+import { waitMRPipeline, findJob, startJob } from '../pipeline.js';
 import { waitJob } from '../ui.js';
 import { jobJSON } from '../output.js';
 import { ACCEPTANCE_PATHSPECS } from '../judge/payload.js';
@@ -313,8 +313,10 @@ export const conflictAction = {
       if (note) await tellOwner(`MR !${mr.iid} ${mr.title}: ветку обновил. Итог ревью:\n${mr.web_url}\n\n${note}`, { opts, say });
 
       // Пайплайн build жмёт fsh, не агент.
-      const freshMR = await g.getMR(repo, mr.iid);
-      const pipeline = await ensureMRPipeline(g, repo, freshMR || mr);
+      say('⏳ Жду, пока GitLab создаст пайплайн…');
+      const pipeline = await waitMRPipeline(g, repo, mr.iid, facts.head_sha, {
+        signal, ...(opts.intervalMs ? { intervalMs: opts.intervalMs } : {}),
+      });
       const jobs = await g.getJobs(repo, pipeline.id);
       // resolve-all и watch флаг не передают: имя джобы тогда из конфига проекта.
       const buildJob = opts.buildJob || opts.cfg?.buildJob || 'build_image';

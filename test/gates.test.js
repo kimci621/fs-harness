@@ -203,6 +203,9 @@ test('файл владельца, который агент добавил в �
   }
 });
 
+// GitLab сам создаёт пайплайн на то, что лежит в ветке после push.
+const autoPipeline = (branch) => ({ id: 9, sha: git(['ls-remote', 'origin', `refs/heads/${branch}`], project).split(/\s/)[0], status: 'created', web_url: 'u' });
+
 test('конфликт: решение агента проходит проверки владельца, чистый мерж - нет', async () => {
   // Коллега положил в git файл, который у владельца лежит мимо git: это не утечка.
   const mate = path.join(root, 'mate');
@@ -221,7 +224,7 @@ test('конфликт: решение агента проходит прове�
   const run = async (source_branch) => {
     const seen = [];
     const g = {
-      getMR: async () => ({ iid: 7, title: 't', web_url: 'https://gl/7', sha: 'x', source_branch, target_branch: 'epic', head_pipeline: null }),
+      getMR: async () => ({ iid: 7, title: 't', web_url: 'https://gl/7', sha: 'x', source_branch, target_branch: 'epic', head_pipeline: autoPipeline(source_branch) }),
       createMRPipeline: async () => ({ id: 9, status: 'created', web_url: 'u' }), getPipeline: async () => ({ id: 9, status: 'success', web_url: 'u' }),
       getJobs: async () => [job], getJob: async () => job, playJob: async () => job, retryJob: async () => job,
     };
@@ -283,7 +286,7 @@ async function mrRun(action, branch, { agent, skill, judge = () => verdict, chec
   let [res, err] = [null, null];
   try {
     res = await runActionCLI(action, { repo: 'r/r', g: {
-      getMR: async () => ({ iid: 7, title: 't', web_url: 'https://gl/7', sha: 'x', source_branch: branch, target_branch: 'dev', head_pipeline: null }),
+      getMR: async () => ({ iid: 7, title: 't', web_url: 'https://gl/7', sha: 'x', source_branch: branch, target_branch: 'dev', head_pipeline: autoPipeline(branch) }),
       createMRPipeline: async () => ({ id: 9, status: 'created', web_url: 'u' }), getPipeline: async () => ({ id: 9, status: 'success', web_url: 'u' }),
       getJobs: async () => [job], getJob: async () => job, playJob: async () => job, retryJob: async () => job,
       me: async () => ({ username: 'me' }), getDiscussions: async () => [THREAD],
@@ -346,7 +349,7 @@ test('конфликт: баги, которые были в ветке рань
   // Сборка упала уже после push: на следующей попытке работы не найдётся, и находки пропали бы.
   const { err, seen, tg } = await mrRun(conflictAction, 'old-bugs', {
     agent: script('resolve-old', RESOLVE),
-    g: { createMRPipeline: async () => { throw new Error('GitLab 502'); } },
+    g: { getJobs: async () => { throw new Error('GitLab 502'); } },
     skill: ({ prompt, pass, report }) => {
       assert.match(prompt, /решение конфликт/);
       assert.match(prompt, /было в ветке раньше[^\n]*не правь/);

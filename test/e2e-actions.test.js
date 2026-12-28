@@ -152,6 +152,9 @@ const discussions = [
   { id: 'zzz9', notes: [{ resolvable: true, resolved: true, system: false, author: { username: 'rev' }, body: 'уже решено' }] },
 ];
 
+// GitLab сам создаёт пайплайн на то, что лежит в ветке после push.
+const autoPipeline = (branch) => ({ id: 9, sha: originSha(branch), status: 'created', web_url: 'http://x/p9' });
+
 const makeG = (over = {}) => {
   const calls = { replied: [], resolved: [], played: [] };
   const g = {
@@ -162,7 +165,7 @@ const makeG = (over = {}) => {
     getDiscussions: async () => discussions,
     replyDiscussion: async (_repo, _iid, id, text) => { calls.replied.push({ id, text }); },
     resolveDiscussion: async (_repo, _iid, id) => { calls.resolved.push(id); },
-    createMRPipeline: async () => ({ id: 9, status: 'created', web_url: 'http://x/p9' }),
+    createMRPipeline: async () => assert.fail('fsh создал свой пайплайн'),
     getPipeline: async (_repo, id) => ({ id, status: 'success', web_url: 'http://x/p9' }),
     getJobs: async () => [{ id: 5, name: 'build_image', stage: 'build', status: 'success', web_url: 'http://x/j5' }],
     playJob: async (_repo, id) => { calls.played.push(id); return { id, status: 'running' }; },
@@ -288,7 +291,7 @@ test('conflict: полный цикл — мерж, судья approve, push, п
   const { g, calls } = makeG({
     getMR: async (_repo, iid) => ({
       iid: Number(iid), title: 'тестовый MR', web_url: 'http://x/mr', sha: 'abc',
-      source_branch: 'conflict-src', target_branch: 'target', head_pipeline: null,
+      source_branch: 'conflict-src', target_branch: 'target', head_pipeline: autoPipeline('conflict-src'),
     }),
     getJobs: async () => {
       const status = jobsCalled++ === 0 ? 'manual' : 'success';
@@ -335,7 +338,7 @@ test('conflict: build-джоба ещё created (стадия tests идёт) �
   const { g, calls } = makeG({
     getMR: async (_repo, iid) => ({
       iid: Number(iid), title: 'тестовый MR', web_url: 'http://x/mr', sha: 'abc',
-      source_branch: 'conflict-stage', target_branch: 'target', head_pipeline: null,
+      source_branch: 'conflict-stage', target_branch: 'target', head_pipeline: autoPipeline('conflict-stage'),
     }),
     getJobs: async () => {
       polls += 1;
@@ -356,7 +359,7 @@ test('conflict: build-джоба берётся из buildJob конфига п�
   const { g, calls } = makeG({
     getMR: async (_repo, iid) => ({
       iid: Number(iid), title: 'тестовый MR', web_url: 'http://x/mr', sha: 'abc',
-      source_branch: 'conflict-cfg-build', target_branch: 'target', head_pipeline: null,
+      source_branch: 'conflict-cfg-build', target_branch: 'target', head_pipeline: autoPipeline('conflict-cfg-build'),
     }),
     getJobs: async () => [{ id: 6, name: 'build_docker', stage: 'build', status: calls.played.length ? 'success' : 'manual', web_url: 'http://x/j6' }],
     getJob: async (_repo, id) => ({ id, name: 'build_docker', status: 'success', web_url: 'http://x/j6' }),
@@ -380,7 +383,7 @@ test('conflict: агент agy (family agy) — NDJSON stream, захват се
   const { g, calls } = makeG({
     getMR: async (_repo, iid) => ({
       iid: Number(iid), title: 'MR с agy', web_url: 'http://x/mr', sha: 'abc',
-      source_branch: 'conflict-agy-src', target_branch: 'target', head_pipeline: null,
+      source_branch: 'conflict-agy-src', target_branch: 'target', head_pipeline: autoPipeline('conflict-agy-src'),
     }),
     getJobs: async () => {
       const status = jobsCalled++ === 0 ? 'manual' : 'success';
@@ -415,12 +418,17 @@ test('judgeRun: приёмка по сохранённым артефактам 
 // ci-fix: тот же движок, свой фейковый GitLab — упавшая джоба lint, после ретрая зелёная.
 const makeCiG = (over = {}) => {
   const calls = { retried: [], traces: [] };
+  const red = originSha('ci-src');
+  // После push - новый пайплайн; джобу перезапустили - MR снова красный на том же sha.
+  const head = () => (originSha('ci-src') === red || calls.retried.length
+    ? { id: 11, sha: 'abc', status: 'failed', web_url: 'http://x/p11' }
+    : { id: 12, sha: originSha('ci-src'), status: 'created', web_url: 'http://x/p12' });
   const g = {
     me: async () => ({ username: 'a.latipov' }),
     getMR: async (_repo, iid) => ({
       iid: Number(iid), title: 'MR с красным линтом', web_url: 'http://x/mr', sha: 'abc',
       source_branch: 'ci-src', target_branch: 'target', author: { username: 'a.latipov' },
-      head_pipeline: { id: 11, sha: 'abc', status: 'failed', web_url: 'http://x/p11' },
+      head_pipeline: head(),
     }),
     getJobs: async () => [{ id: 5, name: 'lint', stage: 'test', status: 'failed', web_url: 'http://x/j5' }],
     getJobTrace: async (_repo, id) => {
@@ -429,7 +437,7 @@ const makeCiG = (over = {}) => {
     },
     retryJob: async (_repo, id) => { calls.retried.push(id); return { id: id + 1, status: 'running' }; },
     getJob: async (_repo, id) => ({ id, name: 'lint', status: 'success', web_url: 'http://x/j6' }),
-    createMRPipeline: async () => ({ id: 12, status: 'created', web_url: 'http://x/p12' }),
+    createMRPipeline: async () => assert.fail('fsh создал свой пайплайн'),
     ...over,
   };
   return { g, calls };

@@ -13,7 +13,7 @@ bin/fsh.js        точка входа: import + main()
 src/main.js             разбор argv, dispatch, help, обработка ошибок
 src/glab.js             ВСЕ вызовы glab api. exec инжектируется (тесты). apiRaw — ответы не-JSON (лог джобы)
 src/resolve.js          поиск MR: по номеру или части имени ветки (неточный)
-src/pipeline.js         ensureMRPipeline, findJob, deployJobName, mapLimit
+src/pipeline.js         ensureMRPipeline, waitMRPipeline (после push), findJob, deployJobName, mapLimit
 src/ui.js               спиннер, live-таблица, waitJob (опрос джоб)
 src/format.js           иконки статусов, humanize, таблицы, строки MR
 src/commands/*.js       по файлу на команду: mrs, mr, jobs, run, deploy, commit, doctor, ask, agent-guide, mr-comments, mr-thread (mr reply/resolve), prompts, jira, task, growthbook, flow, init, mm, runs, retry, resume, publish, revise, bot, auto, worktrees, worker, resolve-all
