@@ -64,6 +64,7 @@ before(() => {
   // `conflict-cfg-build` — своя ветка тесту «build-джоба из конфига проекта», по той же причине.
   git(['branch', 'conflict-cfg-build', 'source'], project);
   git(['push', 'origin', 'conflict-cfg-build'], project);
+  git(['push', 'origin', 'source:refs/heads/conflict-cancel'], project);
   // `ci-src` — ветка для ci-fix: он в неё пушит фикс.
   git(['branch', 'ci-src', 'source'], project);
   git(['push', 'origin', 'ci-src'], project);
@@ -369,6 +370,25 @@ test('conflict: build-джоба берётся из buildJob конфига п�
   const res = await runActionCLI(conflictAction, { g, repo: 'r/r' }, ['7'], o);
   assert.equal(res.ok, true);
   assert.deepEqual(calls.played, [6], 'build_docker из конфига не запущена');
+});
+
+test('conflict: отмена рана прерывает ожидание build-джобы', async () => {
+  const ac = new AbortController();
+  let polls = 0;
+  const { g } = makeG({
+    getMR: async (_repo, iid) => ({
+      iid: Number(iid), title: 'тестовый MR', web_url: 'http://x/mr', sha: 'abc',
+      source_branch: 'conflict-cancel', target_branch: 'target', head_pipeline: autoPipeline('conflict-cancel'),
+    }),
+    getJobs: async () => {
+      if (++polls === 2) ac.abort();
+      return [{ id: 5, name: 'build_image', stage: 'build', status: polls < 10 ? 'running' : 'success', web_url: 'http://x/j5' }];
+    },
+  });
+  await assert.rejects(() => runActionCLI(conflictAction, { g, repo: 'r/r' }, ['7'], opts({
+    agent: 'conflict-bot', makeProvider: fakeJudge('approve'), intervalMs: 5, signal: ac.signal,
+  })), { code: 'canceled' });
+  assert.equal(polls, 2, 'после отмены джобу больше не опрашиваем');
 });
 
 test('conflict: конфликтов нет — skip, агент не запускается', async () => {

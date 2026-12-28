@@ -159,7 +159,7 @@ export async function waitJob({
       }
       throw new CliError(`Джоба ${job.name} не завершилась за ${fmtDuration(timeoutMs)}.`, 1, 'job_timeout');
     }
-    await sleep(intervalMs, signal);
+    await sleep(intervalMs, signal).catch(() => {}); // отмена: таблицу и спиннер гасит начало цикла
   }
 }
 

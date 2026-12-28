@@ -372,7 +372,7 @@ export const ciFixAction = {
             g, repo, pipelineId: pipeline.id, jobId: activeId,
             label: name, quiet: opts.quiet, onTick: opts.onTick,
             onManual: (j) => startJob(g, repo, j),
-            signal: opts.signal,
+            signal,
             ...(opts.intervalMs ? { intervalMs: opts.intervalMs } : {}),
           });
           return jobJSON(final, final.status);

@@ -333,6 +333,7 @@ export const conflictAction = {
         // Свежий push создаёт новый пайплайн: build-джоба сначала created, до неё ещё
         // не дошла стадия. waitJob сыграет её, когда она станет manual, а не будет ждать впустую.
         onManual: (job) => startJob(g, repo, job),
+        signal,
         ...(opts.intervalMs ? { intervalMs: opts.intervalMs } : {}),
       });
       if (final.status !== 'success') {
