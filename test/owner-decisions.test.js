@@ -74,6 +74,17 @@ test('аппрув тоже показывает тост', async () => {
   assert.match(toasts[0], /conflict !7/);
 });
 
+test('дело зовёт владельца - тост, обычный итог - нет', tmp(async (root) => {
+  const texts = ['✅ Готово', '🙋 <b>!7</b> сам не доведу'];
+  const b = bench(root, { mr: async () => ({ text: texts.shift() }) });
+  putJob(root, job, { now: b.clock });
+  await b.go();
+  assert.deepEqual(b.toasts, []);
+  putJob(root, { ...job, print: 'событие' }, { now: b.clock });
+  await b.go(1000);
+  assert.deepEqual(b.toasts, ['fsh: нужен ты !7 сам не доведу']);
+}));
+
 test('вопрос без ответа через неделю задаётся снова, тост на каждый новый вопрос - один', tmp(async (root) => {
   const toasts = [];
   let sent = 0;

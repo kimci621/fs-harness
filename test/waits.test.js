@@ -285,3 +285,37 @@ test('wait mr --continue: тред bb получает событие и ком�
   assert.deepEqual(readWaits(file), []);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('wait: тост показываем после отправки в Telegram, а не на каждой неудачной попытке', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fsh-wait-'));
+  const file = path.join(dir, 'waits.json');
+  const reply = [{ created: new Date(T0 + 1).toISOString(), author: { accountId: 'x', displayName: 'Кирилл' }, body: 'готово' }];
+  const toasts = [];
+  let down = true;
+  const pass = () => runWaits({
+    loadCfg: () => ({ telegram: { chat_id: '1', bot_token: 't' } }), env: {}, makeCtx: () => ({ jira: () => jiraFake(reply) }), file, now: T0 + 2, toast: (t) => toasts.push(t),
+    fetchImpl: async () => { if (down) throw new Error('лежит'); return { ok: true, json: async () => ({ ok: true, result: {} }) }; },
+  });
+  writeWaits([makeWait('jira', 'FD-9', { now: T0 })], file);
+  await pass();
+  await pass();
+  assert.deepEqual([toasts.length, readWaits(file).length], [0, 1]);
+  down = false;
+  await pass();
+  assert.deepEqual([toasts.length, readWaits(file).length], [1, 0]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('wait --continue: диалог в bb не продолжился - тост, продолжился - нет', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fsh-wait-'));
+  const file = path.join(dir, 'waits.json');
+  const reply = [{ created: new Date(T0 + 1).toISOString(), author: { accountId: 'x', displayName: 'Кирилл' }, body: 'готово' }];
+  const toasts = [];
+  for (const [bbImpl, count] of [[() => {}, 0], [() => { throw new Error('bb не запущен'); }, 1]]) {
+    writeWaits([{ ...makeWait('jira', 'FD-9', { now: T0 }), thread: { id: 'thr_x', cli: 'bb' }, until: today(T0 + 14 * DAY) }], file);
+    await runWaits({ loadCfg: () => ({}), env: BB, makeCtx: () => ({ jira: () => jiraFake(reply) }), file, now: T0 + 2, bbImpl, toast: (t) => toasts.push(t) });
+    assert.equal(toasts.length, count);
+  }
+  assert.match(toasts[0], /bb не запущен/);
+  rmSync(dir, { recursive: true, force: true });
+});

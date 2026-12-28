@@ -12,4 +12,12 @@ export function showToast(title, text, { run = execFile, platform = process.plat
   });
 }
 
+// Владельца зовут, но кнопок нет: подробности в Telegram. Разметка и значок нужны только там.
+const PLAIN = { '&lt;': '<', '&gt;': '>', '&amp;': '&' };
+export const toastOwner = (text, show = showToast) => show('fsh: нужен ты', String(text)
+  .replace(/<[^>]+>/g, '').replace(/&(?:lt|gt|amp);/g, (e) => PLAIN[e]).replace(/🙋/gu, '').trim());
+
+// Этим знаком в сообщениях отмечено то, что без владельца не сдвинется.
+export const callsOwner = (text) => String(text ?? '').includes('🙋');
+
 export const toastAsk = (ask) => showToast('fsh ждёт твоего решения', `${ask.title ? `${ask.title}: ` : ''}${ask.text} Ответь в Telegram.`);

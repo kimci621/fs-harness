@@ -64,7 +64,7 @@ src/auto-jira.js        опрос моих задач: возврат, новы
 src/auto-digest.js      работа очереди для дайджеста
 src/epics.js            fsh epic (epics.json) и дело epic: мерж одобренных MR в ветку эпика, закрытие вошедших в сборку
 src/asks.js             вопросы владельцу (asks/): файл на вопрос, кнопки в Telegram, тост, срок и вариант по умолчанию; UNTIL_ANSWER - ждать неделю и спросить снова; dropAsk - вопрос устарел
-src/toast.js            тост macOS через osascript: владельца ждут, ответ в Telegram
+src/toast.js            тост macOS через osascript: владельца ждут, ответ в Telegram; toastOwner - для сообщений с 🙋 и сбоев слушателя
 src/uplog.js            журнал fsh up --auto: файл на день, 7 дней, свёртка повторов; fsh up log
 src/commands/question.js fsh question: спросить владельца и дождаться ответа
 src/gates.js            проверки владельца перед push: хуки PreToolUse и pre-push репозитория; отказ чинит сессия Claude, отметок о ревью fsh не ставит; напоминание my-review без opencode пропускается; отчёт сессии уходит в MR или владельцу

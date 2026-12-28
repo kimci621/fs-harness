@@ -35,7 +35,7 @@ export async function ciJob(job, { cfg, ctx, signal, stateRoot }, { run = runAct
     noApprovals: true, gates: true, signal, limitsRoot: stateRoot,
   });
   const title = escapeHtml(job.title);
-  if (res.hand_to_human) return { text: `🙋 CI красный, сам не починил: ${title}\n${escapeHtml(res.reason)}`, result: { ci: 'human' }, toast: true };
+  if (res.hand_to_human) return { text: `🙋 CI красный, сам не починил: ${title}\n${escapeHtml(res.reason)}`, result: { ci: 'human' } };
   if (res.retried) return { text: `🔁 CI упал не из-за кода, перезапустил ${res.retried.map(escapeHtml).join(', ')}: ${title}\n${job.url}`, result: { ci: 'retried' } };
   if (res.skipped) return { result: { ci: 'skipped' } };
   return { text: `🔧 Починил CI (${res.failed_jobs.map(escapeHtml).join(', ')}): ${title}\n${job.url}`, result: { ci: 'fixed' } };

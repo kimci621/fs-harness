@@ -4,7 +4,7 @@ import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
 import { heldLimits, settleLimit } from './limits.js';
 import { isPaused } from './pause.js';
-import { showToast, toastAsk } from './toast.js';
+import { callsOwner, showToast, toastAsk, toastOwner } from './toast.js';
 import { runHasCommit } from './worktrees.js';
 
 export const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
@@ -57,21 +57,26 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     if (cfg.watch?.enabled === false) return void failJob(stateRoot, job, { code: 'project_off', message: 'проект выключен', postpone: true }, { now: now() });
     log(`${cfg.repo}: дело ${job.key}…`);
     const started = now();
+    // Вопрос уже показал тост: итог того же захода второй раз не зовёт.
+    let called = false;
+    const callOwner = (text) => { if (!called && callsOwner(text)) toastOwner(text, note); };
     const ask = (q) => askOwner(
       stateRoot,
       { title: job.title, ...q, key: `${job.key}#${q.key}`, job: job.key },
       (text, buttons) => say(cfg, text, buttons),
-      { now: now(), toast },
+      { now: now(), toast: (a) => { called = true; toast(a); } },
     );
     const busy = (iid) => [...lanes.values()].some((running) => running.has(subjectOf({ project: job.project, iid })));
     try {
       const res = (await handlers[job.kind](job, { cfg, ctx: makeCtx(cfg), signal: jobSignal, stateRoot, now, log, ask, busy, retryMs })) ?? {};
+      // Кроме владельца об этом никто не знает: пока Telegram не принял, дело не закрываем.
+      if (res.must) await say(cfg, res.text, res.buttons).catch((err) => { throw Object.assign(err, { postpone: true }); });
       // Вернулось без ошибки - сделано, даже если демон уже останавливают: повтор написал бы людям второй раз.
       await recordStep(stateRoot, job, { result: res.result ?? null }, { signal, done: true, now, log, retryMs });
       live.delete(job.key);
       log(`${cfg.repo}: дело ${job.key} готово за ${Math.round((now() - started) / 60_000)} мин${res.result ? ` (${Object.entries(res.result).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}`);
-      if (res.toast) note('fsh: нужен ты', `${job.title || job.key}: сам не справился, подробности в Telegram.`);
-      if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
+      callOwner(res.text);
+      if (res.text && !res.must) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
     } catch (err) {
       // Остановка демона - не сбой: дело возьмёт следующий запуск с теми же попытками.
       if (signal.aborted) return void returnJob(stateRoot, job, { now: now() });
@@ -99,6 +104,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
         text = `${err.report ?? `❌ ${escapeHtml(job.title || job.key)}: ${escapeHtml(err.message)}`}\n\n🙋 Сбой ${attempts}-й раз подряд. Следующая попытка ${hhmm(next_at)}, продолжу сам, пока не получится.`;
       }
       for (const chat of tell ? unanswered(job) : []) await sayInThread(makeCtx(cfg), chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
+      callOwner(text);
       if (text) await say(cfg, text, tell ? retryButtons(cfg, job) : undefined).catch((e) => log(`${cfg.repo}: сообщение о сбое не ушло - ${e.message}`));
     }
   }

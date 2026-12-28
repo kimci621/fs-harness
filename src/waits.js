@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { CliError } from './errors.js';
 import { postIdFrom } from './commands/mm.js';
 import { getTelegramTarget } from './notify.js';
+import { toastOwner } from './toast.js';
 import { sendMessage } from './tgbot.js';
 
 export const WAITS_FILE = path.join(homedir(), '.local', 'state', 'fs-harness', 'waits.json');
@@ -214,6 +215,7 @@ function unmarkWaiting(gone, remaining, env, bb, log) {
   }
 }
 
+const STUCK = '\nПродолжить диалог в bb не вышло';
 function continueThread(w, reply, env, bb) {
   const tell = () => bb(w.thread.cli, ['thread', 'tell', w.thread.id, '--mode', 'auto', '--message-file', '-'], continueText(w, reply), bbEnv(env));
   try {
@@ -227,12 +229,12 @@ function continueThread(w, reply, env, bb) {
     }
     return '\nДиалог в bb продолжен.';
   } catch (err) {
-    return `\nПродолжить диалог в bb не вышло: ${bbError(err)}`;
+    return `${STUCK}: ${bbError(err)}`;
   }
 }
 
 // Шаг демона: файл пуст — ни сети, ни записи.
-export async function runWaits({ loadCfg, env, makeCtx, file = waitsFile(env), now = Date.now(), log = () => {}, fetchImpl, bbImpl = runBb }) {
+export async function runWaits({ loadCfg, env, makeCtx, file = waitsFile(env), now = Date.now(), log = () => {}, fetchImpl, bbImpl = runBb, toast = toastOwner }) {
   const list = readWaits(file);
   if (!list.length) return { keep: [], done: [] };
   const target = getTelegramTarget(loadCfg(env, {}));
@@ -244,6 +246,8 @@ export async function runWaits({ loadCfg, env, makeCtx, file = waitsFile(env), n
     notify: async (w, reply) => {
       const tail = w.thread ? continueThread(w, reply, env, bbImpl) : '';
       if (w.thread) log(`wait ${w.id}:${tail.replace('\n', ' ')}`);
+      // Диалог сам не продолжится - дальше только владелец.
+      if (tail.startsWith(STUCK)) toast(replyText(w, reply) + tail);
       if (!target) {
         if (w.thread) return;
         throw new Error('нет Telegram в конфиге');
@@ -251,7 +255,11 @@ export async function runWaits({ loadCfg, env, makeCtx, file = waitsFile(env), n
       const send = sendMessage(target.token, target.chatId, replyText(w, reply) + tail, { parseMode: '', ...(fetchImpl ? { fetchImpl } : {}) });
       // Тред уже продолжен: упавший Telegram не должен оставить пункт и продолжить тред второй раз.
       if (w.thread) await send.catch((err) => log(`wait ${w.id}: Telegram упал — ${err.message}`));
-      else await send;
+      else {
+        await send;
+        // После отправки: пока Telegram лежит, пункт проверяют снова и снова.
+        toast(replyText(w, reply));
+      }
     },
   });
   // Перечитываем: пока шла проверка, мог добавиться новый пункт.
