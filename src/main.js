@@ -71,6 +71,7 @@ const FLAGS_USAGE = `Флаги:
   --until <событие>       В wait add mr: merged (дефолт), approved, pipeline, comment
   --last <N>              В mm thread: только последние N сообщений
   --since <ISO-время>     В mm thread: только сообщения с этого момента
+  --before <мс>           В inbox read: время показанного списка, всё новее останется непрочитанным
   --manual                В resolve-all: ждать кнопку Approve в Telegram перед пушем (дефолт — полный цикл без кнопки)
 
 Режим агента (env):
@@ -293,6 +294,7 @@ function parseArgs(argv) {
     else if (a === '--manual') opts.manual = true;
     else if (a === '--last') opts.last = Number(av[++i]);
     else if (a === '--since') opts.since = av[++i];
+    else if (a === '--before') opts.before = Number(av[++i]);
     else if (a === '-h' || a === '--help') opts.help = true;
     else if (a.startsWith('-')) throw new CliError(`Неизвестный флаг "${a}". См. fsh help.`);
     else rest.push(a);

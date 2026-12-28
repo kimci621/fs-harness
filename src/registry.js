@@ -36,12 +36,14 @@ import { cmdPublish } from './commands/publish.js';
 import { cmdRevise } from './commands/revise.js';
 import { cmdBot } from './commands/bot.js';
 import { cmdAuto } from './commands/auto.js';
+import { cmdGoogle, cmdInbox } from './commands/inbox.js';
 import { cmdMM } from './commands/mm.js';
 import { cmdResolveAll } from './commands/resolve-all.js';
 import { startTUI } from './tui/index.js';
 import { createJira } from './jira.js';
 import { createGrowthBook } from './growthbook.js';
 import { createDict } from './dict.js';
+import { createGoogle } from './google.js';
 import { createMattermost } from './mattermost.js';
 import { readSecret } from './secrets.js';
 import { buildAgentGuide, cmdAgentGuide } from './commands/agent-guide.js';
@@ -82,6 +84,9 @@ export function createCtx({ g, cfg, notify }) {
     // Лениво: словарь нужен только TUI, у него нет CLI-команд.
     dict: () => createDict({ ...cfg.dict, token: readSecret('dict') }),
     mm: () => createMattermost({ ...cfg.mattermost, token: readSecret('mattermost') }),
+    google: () => createGoogle({
+      clientId: readSecret('google-client-id'), clientSecret: readSecret('google-client-secret'), refreshToken: readSecret('google'),
+    }),
   };
 }
 
@@ -379,6 +384,20 @@ export const COMMANDS = [
     run: (ctx, args, opts) => cmdMM(ctx, args, opts),
     // MCP-инструмента намеренно нет: запись в общий чат не должна уходить мимо человека,
     // а вызовы из MCP идут с yes: true.
+  },
+  {
+    name: 'inbox',
+    usage: 'inbox [mattermost|jira|gmail|calendar|usage] | inbox read <gmail|jira> [--before <мс>] | inbox dismiss <id> | inbox open <источник|ссылка>',
+    description: 'Входящие одним списком: непрочитанное в Mattermost и Gmail, чужие правки и комментарии в моих задачах Jira, встречи на сегодня с напоминаниями, лимиты Claude; read — отметить прочитанным, dismiss — закрыть напоминание, open — открыть в рабочем профиле Chrome',
+    example: 'fsh inbox jira calendar --json',
+    run: (ctx, args, opts) => cmdInbox(ctx, args, opts),
+  },
+  {
+    name: 'google',
+    usage: 'google login',
+    description: 'Вход в Google для fsh inbox: почта и календарь; токен ложится в keychain',
+    example: 'fsh google login',
+    run: (ctx, args, opts) => cmdGoogle(ctx, args, opts),
   },
   {
     name: 'ask',
