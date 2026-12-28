@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { expandHome } from '../config.js';
-import { ensureMRPipeline, findJob, startJob } from '../pipeline.js';
+import { waitMRPipeline, findJob, startJob } from '../pipeline.js';
 import { waitJob } from '../ui.js';
 import { jobJSON } from '../output.js';
 import { ACCEPTANCE_PATHSPECS, truncate } from '../judge/payload.js';
@@ -337,7 +337,7 @@ export const ciFixAction = {
       report: mrReport(run),
     } : null),
 
-    async publish({ ctx, opts, target: mr, pre, ws, facts, report, note, say }) {
+    async publish({ ctx, opts, target: mr, pre, ws, facts, report, note, say, signal }) {
       const { g, repo } = ctx;
       say(`⬆ Пушу фикс в ${mr.source_branch}…`);
       ws.git(['push', 'origin', `HEAD:${mr.source_branch}`], ws.dir);
@@ -349,8 +349,10 @@ export const ciFixAction = {
       say(`✅ Запушено в ${mr.source_branch} (${facts.head_sha.slice(0, 8)}).`);
       await postReport(mr, { ctx, opts, report, note, say });
 
-      const freshMR = await g.getMR(repo, mr.iid);
-      const pipeline = await ensureMRPipeline(g, repo, freshMR || mr);
+      say('⏳ Жду, пока GitLab создаст пайплайн…');
+      const pipeline = await waitMRPipeline(g, repo, mr.iid, facts.head_sha, {
+        signal, ...(opts.intervalMs ? { intervalMs: opts.intervalMs } : {}),
+      });
       const jobs = await g.getJobs(repo, pipeline.id);
       const jobsToWait = [];
       for (const name of pre.failed.map((j) => j.name)) {

@@ -40,7 +40,7 @@ const run = async (branch, checks, over = {}) => {
   let asked = '';
   const job = { id: 5, name: 'build_image', stage: 'build', status: 'success', web_url: 'u' };
   const g = {
-    getMR: async (_r, iid) => ({ iid: Number(iid), title: 't', web_url: 'u', sha: 'x', source_branch: branch, target_branch: 'target', head_pipeline: null }),
+    getMR: async (_r, iid) => ({ iid: Number(iid), title: 't', web_url: 'u', sha: 'x', source_branch: branch, target_branch: 'target', head_pipeline: { id: 9, sha: pushed(branch), status: 'created', web_url: 'u' } }),
     createMRPipeline: async () => ({ id: 9, status: 'created', web_url: 'u' }),
     getPipeline: async () => ({ id: 9, status: 'success', web_url: 'u' }),
     getJobs: async () => [job], getJob: async () => job, playJob: async () => job, retryJob: async () => job,

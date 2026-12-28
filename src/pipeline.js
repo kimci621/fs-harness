@@ -1,4 +1,5 @@
 import { CliError } from './errors.js';
+import { sleep } from './ui.js';
 
 // Head-пайплайн MR, если он соответствует текущему HEAD ветки; иначе создаём новый MR-пайплайн.
 export async function ensureMRPipeline(g, repo, mr) {
@@ -8,6 +9,19 @@ export async function ensureMRPipeline(g, repo, mr) {
   const created = await g.createMRPipeline(repo, mr.iid);
   if (!created) throw new CliError(`Не удалось создать MR-пайплайн для !${mr.iid}.`);
   return created;
+}
+
+// После push пайплайн создаёт сам GitLab: ждём именно его. Свой запрос дал бы второй на тот же коммит.
+export async function waitMRPipeline(g, repo, iid, sha, { intervalMs = 5000, timeoutMs = 5 * 60 * 1000, signal } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const head = (await g.getMR(repo, iid))?.head_pipeline;
+    if (head?.sha === sha) return head;
+    if (Date.now() >= deadline) {
+      throw new CliError(`Push прошёл, но GitLab не создал пайплайн !${iid} на ${sha.slice(0, 8)}.\nПроверь, не ушла ли ветка вперёд. Создать пайплайн вручную: fsh jobs ${iid}`, 1, 'pipeline_timeout');
+    }
+    await sleep(intervalMs, signal);
+  }
 }
 
 // Джоба по имени или id. Точное совпадение → по id → contains (если одно) → ошибка с вариантами.
