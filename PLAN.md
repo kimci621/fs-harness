@@ -572,6 +572,11 @@ export async function acquireWorkspace({mode, project, ref, baseRef, key, onEven
   одна и та же строка раз в час). Ветка разошлась с origin, незакоммиченные файлы пересекаются с входящими, git
   отказал по другой причине — ветка пропускается, причина строкой в лог `fsh up`.
 
+*Изменено по решению владельца 2026-12-28:* `fsh up` на старте зовёт `fsk sync --strict` в репозиториях
+из `skillSync.repos` (`fitstars-frontend`, `fitstars-nuxt`): ссылки на скиллы ставились руками и
+терялись. Пишет он только ссылки на скиллы и `.fsk/`, файлов под git не меняет. `fsk` необязателен:
+нет программы или реестра - строка в лог, поэтому ограничение №1 не нарушено.
+
 **Worktree-рут вне репозитория:** `~/.local/state/fs-harness/worktrees/<project>/...` вместо
 `$projectDir/.worktrees/`. Тот же том, `git worktree` и клоны работают.
 

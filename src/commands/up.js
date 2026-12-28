@@ -8,6 +8,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { CliError } from '../errors.js';
 import { readSecret, envNames } from '../secrets.js';
 import { syncMainBranches } from '../branch-sync.js';
+import { syncSkills } from '../skill-sync.js';
 import { STATE_ROOT, isPaused } from '../pause.js';
 import { intervalSecondsOf } from './mentions.js';
 import { upStatus } from '../alive.js';
@@ -99,6 +100,8 @@ export function cmdUp(opts = {}, deps = {}) {
     log = console.error,
     branchRepos = [],
     syncImpl = syncMainBranches,
+    skillRepos = [],
+    syncSkillsImpl = syncSkills,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
     now = () => Date.now(),
@@ -119,6 +122,10 @@ export function cmdUp(opts = {}, deps = {}) {
 
   if (!Array.isArray(branchRepos) || branchRepos.some((d) => typeof d !== 'string')) {
     throw new CliError('branchSync.repos в конфиге должен быть списком путей к репозиториям.', 1, 'config_invalid');
+  }
+
+  if (!Array.isArray(skillRepos) || skillRepos.some((d) => typeof d !== 'string')) {
+    throw new CliError('skillSync.repos в конфиге должен быть списком путей к репозиториям.', 1, 'config_invalid');
   }
 
   let token = env.FS_HARNESS_TELEGRAM;
@@ -175,11 +182,23 @@ export function cmdUp(opts = {}, deps = {}) {
     }
     if (!stopping) syncTimer = setTimer(syncLoop, BRANCH_SYNC_INTERVAL_MS);
   };
-  if (branchRepos.length) syncLoop();
+  const skillsAbort = new AbortController();
+  // Скиллы - один раз на старте и после веток: свежий fsk.toml приходит вместе с ними.
+  const startSync = async () => {
+    if (branchRepos.length) await syncLoop();
+    if (stopping || !skillRepos.length) return;
+    try {
+      await syncSkillsImpl(skillRepos, { log: (m) => log(`fsh up: скиллы: ${m}`), signal: skillsAbort.signal });
+    } catch (err) {
+      log(`fsh up: скиллы: синхронизация упала - ${err.message}`);
+    }
+  };
+  startSync();
 
   const stopAll = (sig = 'SIGTERM') => {
     stopping = true;
     clearTimer(syncTimer);
+    skillsAbort.abort();
     // Процесс, ждущий перезапуска, сам уже не выйдет: закрываем его учёт здесь.
     for (const c of children) {
       if (c.timer) clearTimer(c.timer);

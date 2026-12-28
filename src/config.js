@@ -117,6 +117,8 @@ export const DEFAULTS = {
       '~/Projects/fs-admin-mcp',
     ],
   },
+  // fsh up на старте зовёт в этих репозиториях fsk sync (скиллы из fsk.toml). Пустой список - выключено.
+  skillSync: { repos: ['~/Projects/fitstars-frontend', '~/Projects/fitstars-nuxt'] },
   // Починка CI: сколько раз ci-fix возьмётся за один и тот же MR, прежде чем отдать его человеку.
   ci: { maxRetries: 2 },
   // Кросс-ревью (скилл my-review) перед пушем: порог, ниже которого правка его не ждёт.
@@ -362,6 +364,7 @@ export function loadConfig(env = process.env, { project, file, cwd } = {}) {
     },
     watch: { ...DEFAULTS.watch, ...(v2.watch || {}), ...(p.watch || {}) },
     branchSync: { ...DEFAULTS.branchSync, ...(v2.branchSync || {}) },
+    skillSync: { ...DEFAULTS.skillSync, ...(v2.skillSync || {}) },
     ci: { ...DEFAULTS.ci, ...(v2.ci || {}), ...(p.ci || {}) },
     review: { ...DEFAULTS.review, ...(v2.review || {}), ...(p.review || {}) },
     automation: { ...DEFAULTS.automation, ...(v2.automation || {}), ...(p.automation || {}) },

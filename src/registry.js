@@ -577,7 +577,7 @@ export const COMMANDS = [
   {
     name: 'up',
     usage: 'up [install|status] [--auto] [--dry-run]',
-    description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; Ctrl+C гасит всё. install печатает юнит автозапуска для up --auto, status говорит, жив ли каждый процесс и что в очереди',
+    description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; на старте fsk sync в репозиториях из skillSync.repos; Ctrl+C гасит всё. install печатает юнит автозапуска для up --auto, status говорит, жив ли каждый процесс и что в очереди',
     example: 'fsh up',
     run: (ctx, args, opts) => {
       if (args[0] === 'install') return cmdWatchInstall(ctx, opts, 'up');
@@ -588,6 +588,7 @@ export const COMMANDS = [
         beat: (extra) => mark('up', extra),
         prepare: () => prepareQueue(STATE_ROOT),
         branchRepos: ctx.cfg.branchSync.repos,
+        skillRepos: ctx.cfg.skillSync.repos,
         restartBackoffSeconds: ctx.cfg.mentions?.restartBackoffSeconds,
         mentions: ctx.cfg.mentions,
         // Живая проверка белого списка и сессии чата — только для --dry-run перед отъездом.

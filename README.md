@@ -295,7 +295,7 @@ fsh wait add jira FD-1234 --continue      # из треда bb: тред в ра
 fsh wait add mr group/proj!3111 --until merged --continue  # то же для MR: merged (дефолт), approved, pipeline, comment
 # файл ожиданий: FS_HARNESS_WAITS_FILE (одно значение и у агента, и у fsh up)
 fsh up              # бот + демон на переднем плане, токен из ~/.tg_fs_harness_bot; раз в час fast-forward
-                    # главных веток из branchSync.repos; Ctrl+C гасит всё
+                    # главных веток из branchSync.repos; на старте fsk sync в skillSync.repos; Ctrl+C гасит всё
 fsh watch install   # готовый launchd-plist (или systemd-unit) для автозапуска — печатает, не ставит
 ```
 
