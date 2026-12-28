@@ -3,8 +3,10 @@ import path from 'node:path';
 import { recordStep } from './auto-queue.js';
 import { sayInThread } from './auto-chat.js';
 import { cmdDeploy } from './commands/deploy.js';
+import { permalink } from './commands/mm.js';
 import { expandHome } from './config.js';
 import { CliError } from './errors.js';
+import { truncate } from './format.js';
 import { renderTemplate } from './prompts.js';
 import { resolveMR } from './resolve.js';
 import { jsonFrom, runSkill } from './skill-run.js';
@@ -15,9 +17,12 @@ import { acquireWorkspace } from './workspace.js';
 // Просьба выкатить ветку на стенд: свободный слот, выкладка, снимки страницы в тред.
 const SLOTS = 10;
 const SHOTS_MS = 30 * 60_000;
-const MAIN = /^(dev|master|main)$/;
+export const MAIN = /^(dev|master|main)$/i;
 // Повтор не поможет: ветки нет, сборка красная. Об этом сразу пишем в тред.
-const FINAL = new Set(['usage', 'mr_not_found', 'mr_ambiguous', 'job_not_found', 'build_failed', 'deploy_failed']);
+const FINAL = new Set(['usage', 'job_not_found', 'build_failed', 'deploy_failed']);
+
+// Выкатывать нечего: такой ветки среди открытых MR нет или их несколько.
+export const NO_MR = new Set(['mr_not_found', 'mr_ambiguous']);
 
 // Что сейчас на стендах. Стенды не заведены в GitLab как environments, поэтому смотрим последние джобы.
 // ponytail: 2000 джоб - это около пяти дней работы команды; кто выкатил раньше, того слот считаем свободным.
@@ -120,6 +125,11 @@ export async function deployJob(job, { cfg, ctx, signal, stateRoot, log, retryMs
       await save({ told: true });
     }
   } catch (err) {
+    // Просьбу поняли не так или назвали не то: автору эта ошибка ничего не скажет.
+    if (NO_MR.has(err.code)) {
+      const url = await permalink(ctx, job.chat.post, job.chat.channel) ?? job.chat.post;
+      return { must: true, text: `🙋 В чате просят выкатить, а что именно, я не понял. Искал \`${escapeHtml(job.query)}\`: ${escapeHtml(err.message)}\n\n${escapeHtml(truncate(job.chat.text, 600))}\n${url}`, result: { deploy: 'human' } };
+    }
     if (!FINAL.has(err.code)) throw err;
     await sayInThread(ctx, job.chat, `Деплой ${label} \`${job.query}\` упал: ${err.message}`);
     return { result: { deploy: 'failed' } };

@@ -6,6 +6,9 @@ import { ISSUE_KEY } from './jira.js';
 import { renderTemplate } from './prompts.js';
 import { readSecret } from './secrets.js';
 import { projectByRepo } from './config.js';
+import { localDay } from './workdays.js';
+import { truncate } from './format.js';
+import { MAIN, NO_MR } from './auto-deploy.js';
 import { SOURCES_RULE, chatRef, splitSources } from './auto-chat.js';
 import {
   buildQaPrompt, fetchJiraTask, findTaskBranch, formatBugAlert, getBranchDiffStat,
@@ -57,18 +60,30 @@ export function saveState(root = STATE_ROOT, state) {
 // @логин целиком: «@amir» не должен ловиться в «@amirov» и «@amir.petrov».
 const mentionRe = (username) => new RegExp(`@${username.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}(?![a-z0-9._-])`, 'i');
 
+// Написал сам владелец, а не автономный режим от его имени.
+const byOwner = (p, me) => p.user_id === me.id && !p.type && !p.delete_at && p.props?.fsh_auto !== true;
+
+// Владелец уже ответил в этом треде после поста.
+export const answeredIn = (posts, post, me) => posts.some((q) => byOwner(q, me) && q.create_at > post.create_at);
+
 // Ответы, которые ждут меня в треде: всё, что написали после моей последней реплики.
 // Тред мой - берём каждый ответ. Чужой - только подряд от того, кто ответил мне первым:
-// дальше люди говорят между собой.
+// дальше люди говорят между собой. Пост режима начинает такой разговор заново, но ждущих до него не снимает.
 export function repliesToMe(posts, { me, since = 0, handled = {} }) {
   const live = posts.filter((p) => !p.type && !p.delete_at).sort((a, b) => a.create_at - b.create_at);
-  const mine = live.findLastIndex((p) => p.user_id === me.id);
-  const tail = live.slice(mine + 1);
   const ownRoot = live.some((p) => !p.root_id && p.user_id === me.id);
-  const other = tail.findIndex((p) => p.user_id !== tail[0].user_id);
-  const talk = mine < 0 ? 0 : other < 0 ? tail.length : other;
   const re = mentionRe(me.username);
-  return tail.filter((p, i) => p.root_id && p.create_at > since && !handled[p.id] && (ownRoot || i < talk || re.test(p.message ?? '')));
+  let talk = false; // идёт ли ещё разговор со мной
+  let first = null; // кто ответил первым
+  return live.slice(Math.max(0, live.findLastIndex((p) => byOwner(p, me)))).filter((p) => {
+    if (p.user_id === me.id) {
+      [talk, first] = [true, null];
+      return false;
+    }
+    first ??= p.user_id;
+    talk &&= p.user_id === first;
+    return p.root_id && p.create_at > since && !handled[p.id] && (ownRoot || talk || re.test(p.message ?? ''));
+  });
 }
 
 // Ответы без @логина в старых тредах: корня в окне нет, поэтому идём по списку своих тредов.
@@ -114,12 +129,16 @@ export async function collectMentions(mm, { me, since = 0, handled = {}, limit =
   // Корни своих тредов берём из того же окна; ответы в старых тредах добирает threadReplies.
   const myRoots = new Set(window.filter((p) => p.user_id === me.id).map((p) => p.id));
   const re = mentionRe(me.username);
+  // Владелец ответил после просьбы - она закрыта. В личке отвечают и отдельным сообщением.
+  const answered = (p) => window.some((q) => byOwner(q, me) && q.channel_id === p.channel_id && q.create_at > p.create_at
+    && (dms.has(p.channel_id) || (q.root_id || q.id) === (p.root_id || p.id)));
   const direct = window
     .filter((p) => p.user_id !== me.id && !p.type && !p.delete_at && p.create_at > since && !handled[p.id])
     .filter((p) => re.test(p.message ?? '') || dms.has(p.channel_id) || (p.root_id && myRoots.has(p.root_id)));
   const old = seenThreads ? await threadReplies(mm, teams, { me, since, handled, seen: seenThreads }) : [];
-  const found = [...new Map([...old, ...direct].map((p) => [p.id, p])).values()].sort((a, b) => a.create_at - b.create_at);
-  return { posts: found.slice(-limit), counted: [...byMentionCount] };
+  const found = [...new Map([...old, ...direct].map((p) => [p.id, p])).values()].filter((p) => !answered(p)).sort((a, b) => a.create_at - b.create_at);
+  // talks - корни, под которыми уже ответили: reply_count в выдаче канала всегда 0.
+  return { posts: found.slice(-limit), counted: [...byMentionCount], talks: new Set(window.map((p) => p.root_id)) };
 }
 
 const KINDS = ['question', 'review', 'task', 'deploy', 'urgent-fix', 'fyi'];
@@ -160,18 +179,36 @@ export function sanitizeIntent(raw) {
   };
 }
 
+// Тред для классификатора: кто что написал, последние 15 реплик и сам пост. Скобки и переносы меняем: реплика не закроет блок и не выдаст себя за чужую.
+function threadBlock({ posts, post, me }) {
+  const live = posts.filter((p) => !p.type && !p.delete_at && p.message).sort((a, b) => a.create_at - b.create_at);
+  const last = live.slice(-15);
+  const who = (p) => (p.user_id === me.id ? 'владелец' : p.user_id === post.user_id ? 'автор поста' : 'коллега');
+  const lines = (last.some((p) => p.id === post.id) ? last : [post, ...last])
+    .map((p) => `${who(p)}${p.id === post.id ? ' (этот пост)' : ''}: ${truncate(p.message.replace(/</g, '‹').replace(/>/g, '›').replace(/\s+/g, ' '), 500)}`);
+  return `\n\n## Тред, где написан пост\n\n<thread>\n${lines.join('\n')}\n</thread>`;
+}
+
 // Классификатор: дешёвый read-only агент читает пост и возвращает запись схемы.
 // Осечка самого агента (упал, ответил текстом, вернул мусор) — это fyi: предохранитель
 // схемы, после которого ни одна ветка действий не запускается. Сломанная конфигурация
 // (битый шаблон, не переданный runAgent) под предохранитель не попадает: такое надо
 // чинить, а не тихо отвечать fyi неделю подряд. onFail узнаёт об осечке: без него просьба терялась молча.
-export async function classifyMention(text, { runAgent, cwd, onFail } = {}) {
+export async function classifyMention(text, { runAgent, cwd, onFail, thread } = {}) {
   if (typeof runAgent !== 'function') throw new TypeError('classifyMention: не передан runAgent');
   const { text: prompt } = renderTemplate('classify-mention', { text: String(text ?? '') });
   try {
-    const { response } = await runAgent({ prompt, cwd });
+    const { response } = await runAgent({ prompt: thread ? prompt + threadBlock(thread) : prompt, cwd });
     const body = String(response ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
-    return sanitizeIntent(JSON.parse(body));
+    const intent = sanitizeIntent(JSON.parse(body));
+    if (!thread) return intent;
+    // Ветка и задача - только из самого поста: в треде их мог назвать кто угодно.
+    const own = String(text ?? '');
+    return {
+      ...intent,
+      branch: intent.branch && own.includes(intent.branch) ? intent.branch : null,
+      taskKey: intent.taskKey && new RegExp(`(?<![a-z0-9])${intent.taskKey}(?!\\d)`, 'i').test(own) ? intent.taskKey : null,
+    };
   } catch (err) {
     onFail?.(err);
     return FYI();
@@ -179,8 +216,9 @@ export async function classifyMention(text, { runAgent, cwd, onFail } = {}) {
 }
 
 // Ветка пришла из чата: sanitizeIntent отсеял опасные символы, но «HEAD», «origin/master»,
-// «refs/heads/x» и одиночная «.» формально проходят, а деплоить их нечего.
+// «refs/heads/x» и одиночная «.» формально проходят, а деплоить их нечего. По «dev» нашёлся бы чужой MR с dev в имени.
 const deployable = (b) => Boolean(b)
+  && !MAIN.test(b)
   && !/^(HEAD|FETCH_HEAD|ORIG_HEAD)$/.test(b)
   && !b.startsWith('refs/')
   && !b.startsWith('origin/')
@@ -198,6 +236,12 @@ const untilText = (raw) => {
   return `${m[3]}.${m[2]}`;
 };
 
+// Последний день отпуска - ещё отпуск. Кривая дата упадёт в untilText при отказе.
+const vacationOver = (cfg, now) => {
+  const until = String(cfg?.mentions?.onVacationUntil);
+  return /^\d{4}-\d{2}-\d{2}$/.test(until) && until < localDay(new Date(now));
+};
+
 const refusal = (cfg) => {
   const until = untilText(cfg?.mentions?.onVacationUntil);
   const contact = cfg?.mentions?.fallbackContact || '';
@@ -209,12 +253,15 @@ const refusal = (cfg) => {
 
 // Что бот делает с распознанным намерением. Исполняется только ветка по intent.kind:
 // текст поста сюда попадает как данные (вопрос агенту), командой он не становится.
+// owner в ответе - в чат не писали, решать владельцу: слушатель передаст ему текст и ссылку.
 export async function handleMention(post, intent, deps) {
   const {
     cfg, mm, me, allowed = new Set(), projectDir, enqueueFix,
     // Очередь автономного режима. Её нет - человек за машиной, и такие просьбы остаются ему.
     putWork = null,
     stateRoot = STATE_ROOT,
+    now = () => Date.now(),
+    log = () => {},
     jira,
     agent = runQaAgent,
     deploy = runQaDeploy,
@@ -226,9 +273,12 @@ export async function handleMention(post, intent, deps) {
     for (const chunk of splitMessage(text)) await mm.post(post.channel_id, chunk, { rootId });
   };
 
+  // Реакция - только знак «увидел»: её сбой не повод писать в чат, что я не справился.
+  const seen = () => mm.react(me.id, post.id, 'eyes').catch((err) => log(`Пост ${post.id}: реакция не поставлена - ${err.message}`));
+
   const forQueue = intent.kind === 'review' || intent.kind === 'task';
   if (intent.kind === 'fyi' || (forQueue && !putWork)) {
-    await mm.react(me.id, post.id, 'eyes');
+    await seen();
     return { action: 'fyi', replied: false };
   }
 
@@ -238,6 +288,10 @@ export async function handleMention(post, intent, deps) {
   if (writing && isPaused(stateRoot)) return { action: 'paused', replied: false };
 
   if (writing && !allowed.has(post.user_id)) {
+    if (vacationOver(cfg, now())) {
+      await seen();
+      return { action: 'declined', replied: false, owner: 'Просят о правке или выкладке, а автора нет в mentions.allowed.' };
+    }
     await reply(refusal(cfg));
     return { action: 'declined', replied: true };
   }
@@ -257,7 +311,7 @@ export async function handleMention(post, intent, deps) {
     for (const { project, iid } of jobs.filter((j) => j.project)) {
       putWork({ key: `review:${project}!${iid}`, kind: 'review', lane: 'long', project, iid, title: `Ревью !${iid}`, chat: chatRef(post) });
     }
-    await mm.react(me.id, post.id, 'eyes');
+    await seen();
     return { action: 'review', replied: alien.length > 0 };
   }
 
@@ -265,7 +319,7 @@ export async function handleMention(post, intent, deps) {
     putWork(intent.taskKey
       ? { key: `task:${intent.taskKey}`, kind: 'task', lane: 'long', issue: intent.taskKey, title: intent.taskKey, chat: chatRef(post) }
       : { key: `issue:${post.id}`, kind: 'issue', lane: 'chat', title: 'Задача по просьбе из чата', chat: chatRef(post) });
-    await mm.react(me.id, post.id, 'eyes');
+    await seen();
     return { action: 'task', replied: false };
   }
 
@@ -275,6 +329,10 @@ export async function handleMention(post, intent, deps) {
     if (typeof jira !== 'function') throw new TypeError('handleMention: не передан deps.jira');
     const issue = await jira().issue(intent.taskKey);
     if (notStarted(issue?.fields?.status)) {
+      if (vacationOver(cfg, now())) {
+        await seen();
+        return { action: 'task-not-started', replied: false, owner: `Просят выкатить ${intent.taskKey}, а задача ещё не в работе.` };
+      }
       await reply(`${intent.taskKey} ещё не в работе — без меня за неё не возьмусь. Вернусь и сделаю.`);
       return { action: 'task-not-started', replied: true };
     }
@@ -288,6 +346,10 @@ export async function handleMention(post, intent, deps) {
 
   if (intent.kind === 'deploy') {
     const query = deployable(intent.branch) ? intent.branch : intent.taskKey;
+    if (!query && putWork) {
+      await seen();
+      return { action: 'deploy-unclear', replied: false, owner: `Просят выкатить, а что именно, я не понял${intent.branch ? `: назвали ${intent.branch}` : ''}.` };
+    }
     if (!query) {
       await reply('Не понял, что катить: назови ветку или задачу.');
       return { action: 'deploy-unclear', replied: true };
@@ -302,7 +364,7 @@ export async function handleMention(post, intent, deps) {
         key: `deploy:${post.id}`, kind: 'deploy', lane: 'stand', project, query, slot: named ? intent.slot : null, backend: intent.backend === true,
         title: `Выкладка ${query}`, chat: chatRef(post),
       });
-      await mm.react(me.id, post.id, 'eyes');
+      await seen();
       return { action: 'deploy', replied: false };
     }
     const label = intent.backend ? 'бэкенд' : 'фронт';
@@ -312,6 +374,10 @@ export async function handleMention(post, intent, deps) {
       await reply(`Выкатил ${label}: \`${query}\` → dev${intent.slot}, MR \`!${res.mr}\`${link ? `\n${link}` : ''}`);
       return { action: 'deploy', replied: true };
     } catch (err) {
+      if (NO_MR.has(err.code)) {
+        await seen();
+        return { action: 'deploy-failed', replied: false, owner: `Просят выкатить, а что именно, я не понял: ${err.message}` };
+      }
       await reply(`Деплой ${label} \`${query}\` упал: ${err.message}`);
       return { action: 'deploy-failed', replied: true };
     }
@@ -347,7 +413,7 @@ export async function handleMention(post, intent, deps) {
     : cleanResponse;
   if (!sure) {
     putWork({ key: `draft:${post.id}`, kind: 'draft', lane: 'chat', title: 'Ответ в чат', draft: answer, sources, chat: chatRef(post) });
-    await mm.react(me.id, post.id, 'eyes');
+    await seen();
     return { action: 'question-draft', replied: false };
   }
   await reply(answer);

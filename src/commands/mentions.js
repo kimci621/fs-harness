@@ -1,7 +1,7 @@
 import { CliError } from '../errors.js';
 import { STATE_ROOT, isPaused } from '../pause.js';
 import { expandHome } from '../config.js';
-import { classifyMention, collectMentions, handleMention, loadState, saveState } from '../mentions.js';
+import { answeredIn, classifyMention, collectMentions, handleMention, loadState, saveState } from '../mentions.js';
 import { autoWork } from '../auto-digest.js';
 import { buildDigest } from '../digest.js';
 import { runQaAgent, runQaDeploy, splitMessage } from './qa-bot.js';
@@ -58,6 +58,8 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
     limit = 10,
     // Отметка «жив» для fsh up status: после каждого удачного чтения чата.
     beat = () => {},
+    // Тост владельцу, когда без него не обойтись; настоящий передаёт registry.
+    toast = () => {},
   } = deps;
 
   // Выключатель слушателя. fsh up --auto поднимает его на время своих процессов (FS_HARNESS_AUTO),
@@ -68,7 +70,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
 
   // Клиент создаём после выключателя: ctx.mm() лезет в keychain, и на машине без ключа
   // человек получил бы «нет ключа mattermost» вместо подсказки про mentions.enabled.
-  const mm = deps.mm ?? ctx.mm();
+  const mm = deps.mm ?? ctx.mm({ auto: true });
 
   const projectDir = opts.projectDir || expandHome(cfg.projectDir || process.cwd());
   const me = await mm.me();
@@ -163,13 +165,30 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
       return false;
     }
   };
+  const callOwner = (text) => {
+    toast(text);
+    return safeNotify(text);
+  };
+  // Просьба ушла владельцу. Не дошла - пост не списываем, следующий круг дошлёт без разбора и второго тоста.
+  const owed = new Map();
+  const handOver = async (post, action, what, why = '') => {
+    // Длиннее 4096 знаков Telegram не примет никогда; ссылку не режем.
+    const text = owed.get(post.id)?.text ?? `🙋 ${what} ${await linkOf(post)}\n${truncate(why, 3500)}`.trim();
+    if (!owed.has(post.id)) toast(text);
+    owed.set(post.id, { action, text });
+    if (!await safeNotify(text)) return false;
+    owed.delete(post.id);
+    mark(post, action);
+    return true;
+  };
+  const linkOf = async (post) => await permalink(ctx, post.id, post.channel_id).catch(() => null) ?? post.id;
   const tellAbout = async (post, text, alert) => {
     try {
       await reply(post, text);
     } catch (err) {
       log(`Пост ${post.id}: ответ не ушёл — ${err.message}`);
     }
-    await safeNotify(alert);
+    await callOwner(alert);
   };
 
   // Старые треды, где ответов мне не нашлось: до нового ответа их не перечитываем.
@@ -181,9 +200,11 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
   // Флаг живёт в памяти процесса намеренно: после перезапуска первый же опрос поднимет его снова.
   let tokenDead = false;
   const tokenPause = async (err) => {
+    const text = `fsh mentions: чат отвалился — нужен \`fsh mm login\`. ${err.message}`;
+    if (!tokenDead) toast(text);
     tokenDead = true;
     log(`Mattermost: ${err.message}`);
-    await safeNotify(`fsh mentions: чат отвалился — нужен \`fsh mm login\`. ${err.message}`);
+    await safeNotify(text);
     await sleepImpl(TOKEN_PAUSE_MS);
   };
 
@@ -249,53 +270,100 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
 
       let posts;
       let counted = [];
+      let talks;
       // Каналы, чьё окно разобрано не до конца: их счётчик упоминаний гасить нельзя, иначе
       // канал пропадёт из опроса вместе с неразобранным хвостом.
       const unfinished = new Set();
       try {
-        // Потолок цикла режем сами и с головы окна: collectMentions отдаёт самые свежие, а since
+        // Потолок цикла держим сами, по вызовам агента: collectMentions отдаёт самые свежие, а since
         // двигается только по разобранным. Остаток не теряется — его доберёт следующий цикл.
         const found = await collect(mm, { me, since: state.since, handled: state.handled, limit: Number.MAX_SAFE_INTEGER, seenThreads });
         tokenDead = false;
         beat();
-        posts = found.posts.slice(0, limit);
-        counted = found.counted;
-        for (const p of found.posts.slice(limit)) unfinished.add(p.channel_id);
+        posts = found.posts;
+        ({ counted, talks } = found);
       } catch (err) {
         if (!tokenDied(err)) throw err;
         await tokenPause(err);
         continue;
       }
 
+      let taken = 0;
+      // Треды, которые в этом цикле не прочитались: второй раз не ждём.
+      const broken = new Map();
       for (const post of posts) {
-        if (stopped || limitedUntil > now()) {
+        if (stopped || limitedUntil > now() || tokenDead) {
           unfinished.add(post.channel_id);
           continue;
         }
+        // Пост остаётся неразобранным и вернётся следующим кругом.
+        const leave = () => {
+          barrier = true;
+          unfinished.add(post.channel_id);
+        };
+        // Ждущие Telegram агента не зовут: в потолок не идут и новых не задерживают.
+        if (taken >= limit && !owed.has(post.id)) {
+          leave();
+          continue;
+        }
+        let thread;
+        const rootId = post.root_id || post.id;
         try {
+          if (broken.has(rootId)) throw broken.get(rootId);
+          if (post.root_id || talks?.has(post.id)) thread = { posts: Object.values((await mm.thread(rootId)).posts), post, me };
+        } catch (err) {
+          broken.set(rootId, err);
+          // Закрыт или удалён один тред, а не умер токен (401): ждать нечего.
+          if (/\(403\)|→ 404/.test(err.message)) {
+            if (!await handOver(post, 'to-owner', 'Не смог прочитать тред, посмотри сам:', err.message)) leave();
+            continue;
+          }
+          // Чат не ответил - это не сбой разбора: автору об этом не пишем.
+          leave();
+          if (tokenDied(err)) await tokenPause(err);
+          else log(`Пост ${post.id}: тред не прочитан, повторю следующим кругом - ${err.message}`);
+          continue;
+        }
+        // Пока пост ждал очереди, владелец мог ответить сам.
+        if (thread && answeredIn(thread.posts, post, me)) {
+          mark(post, 'answered');
+          continue;
+        }
+        try {
+          const debt = owed.get(post.id);
+          if (debt) {
+            if (!await handOver(post, debt.action)) leave();
+            continue;
+          }
+          taken++;
           let miss = null;
-          const intent = await classify(post.message ?? '', { runAgent: agent, cwd: projectDir, onFail: (err) => { miss = err; } });
+          const intent = await classify(post.message ?? '', { runAgent: agent, cwd: projectDir, thread, onFail: (err) => { miss = err; } });
           if (auto && miss) {
             if (miss.code === 'agent_rate_limited') throw miss;
             // Просьба могла быть любой: молча списать её в «к сведению» нельзя.
-            await safeNotify(`🙋 Не разобрал сообщение в чате, посмотри сам: ${await permalink(ctx, post.id, post.channel_id) ?? post.id}\n${miss.message}`);
+            // Не разобрали - не «увидел»: реакцию не ставим.
+            if (!await handOver(post, 'fyi', 'Не разобрал сообщение в чате, посмотри сам:', miss.message)) leave();
+            else handledCount++;
+            continue;
           }
-          // Не разобрали - не «увидел»: реакцию не ставим.
-          const res = auto && miss ? { action: 'fyi' } : await handle(post, intent, {
-            cfg, mm, me, allowed, projectDir, enqueueFix, putWork, stateRoot, jira: ctx.jira, agent, deploy,
+          const res = await handle(post, intent, {
+            cfg, mm, me, allowed, projectDir, enqueueFix, putWork, stateRoot, now, log, jira: ctx.jira, agent, deploy,
           });
           // Пришло при поднятом стоп-файле — значит не обработано: пометить его нельзя,
           // иначе после resume просьба так и останется без ответа. Автору говорим один раз.
           if (res.action === 'paused') {
-            barrier = true;
-            unfinished.add(post.channel_id);
+            leave();
             if (!toldAboutPause.has(post.id)) {
               toldAboutPause.add(post.id);
               await tellAbout(post, 'Сейчас на паузе. Вернусь к этому, как только снимут.', `fsh mentions: пост ${post.id} пришёл при поднятом PAUSE.`);
             }
             continue;
           }
-          mark(post, res.action);
+          if (!res.owner) mark(post, res.action);
+          else if (!await handOver(post, 'to-owner', 'Просьба из чата, решать тебе:', res.owner)) {
+            leave();
+            continue;
+          }
         } catch (err) {
           if (auto && err?.code === 'agent_rate_limited') {
             limitedUntil = err.limit_until;
@@ -324,6 +392,7 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
         }
         handledCount++;
       }
+      if (tokenDead) continue;
       // Окно разобрано: с этого момента ждущие паузы просьбы посчитаны и их можно показывать.
       scanned = true;
 

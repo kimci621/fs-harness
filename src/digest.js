@@ -14,6 +14,8 @@ const GROUPS = {
   failed: 'failed',
   'deploy-failed': 'failed',
   fyi: 'quiet',
+  'to-owner': 'quiet',
+  answered: 'quiet',
 };
 // В автономном режиме просьбу делает очередь: чат её только взял, итог считаем по делу.
 const QUEUED = new Set(['deploy', 'urgent-fix', 'review', 'task', 'question-draft']);

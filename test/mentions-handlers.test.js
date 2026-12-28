@@ -14,6 +14,9 @@ const post = (userId, message = 'поправь, пожалуйста', extra = 
   id: 'p1', user_id: userId, channel_id: 'c1', message, ...extra,
 });
 
+// День внутри отпуска: после его конца отказа про отпуск нет.
+const onVacation = { now: () => new Date(2026, 11, 26, 12).getTime() };
+
 const tmpRoot = () => mkdtempSync(path.join(tmpdir(), 'fsh-mentions-'));
 
 // Один общий каркас зависимостей: тест меняет только то, что проверяет.
@@ -52,7 +55,7 @@ function makeDeps(over = {}) {
 const lastText = (posts) => posts.at(-1)?.message ?? '';
 
 test('urgent-fix от чужого автора: отказ, enqueueFix не зван', async () => {
-  const { deps, posts, fixes } = makeDeps();
+  const { deps, posts, fixes } = makeDeps(onVacation);
   const res = await handleMention(post(STRANGER), sanitizeIntent({ kind: 'urgent-fix' }), deps);
   assert.equal(fixes.length, 0);
   assert.equal(res.replied, true);
@@ -90,7 +93,7 @@ test('deploy от своего: runQaDeploy зван со слотом из inte
 });
 
 test('deploy от чужого: отказ, деплой не запускается', async () => {
-  const { deps, posts, deploys } = makeDeps();
+  const { deps, posts, deploys } = makeDeps(onVacation);
   await handleMention(post(STRANGER, 'выкати на dev2'), sanitizeIntent({ kind: 'deploy', branch: 'feature/x', slot: 2 }), deps);
   assert.equal(deploys.length, 0);
   assert.match(lastText(posts), /отпуск/i);
@@ -165,7 +168,7 @@ test('сбой проверки стоп-файла валит обработч�
 const todo = () => ({ issue: async () => ({ fields: { status: { name: 'К выполнению', statusCategory: { key: 'new' } } } }) });
 
 test('задача ещё не в работе: деплой не запускается, в тред уходит отказ', async () => {
-  const { deps, posts, deploys, prompts } = makeDeps({ jira: todo });
+  const { deps, posts, deploys, prompts } = makeDeps({ ...onVacation, jira: todo });
   const res = await handleMention(post(OWN, 'выкати FD-8096 на dev1'), sanitizeIntent({ kind: 'deploy', taskKey: 'FD-8096', slot: 1 }), deps);
   assert.equal(res.action, 'task-not-started');
   assert.equal(deploys.length, 0);

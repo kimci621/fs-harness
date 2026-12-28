@@ -251,7 +251,7 @@ export const urgentFixAction = {
       // не должен превращать сделанный фикс в упавший ран. Строка в лог, и дальше.
       let replied = true;
       try {
-        await ctx.mm().post(pre.post.channel_id, text, { rootId: pre.post.root_id });
+        await ctx.mm({ auto: true }).post(pre.post.channel_id, text, { rootId: pre.post.root_id });
       } catch (err) {
         replied = false;
         say(`⚠ Ответ в тред не ушёл: ${err.message}`);

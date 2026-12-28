@@ -118,7 +118,7 @@ test('в личке обращением считается любой чужо�
         mentions: 0,
         posts: [
           post('p-dm', { channel_id: 'dm1', message: 'привет, глянешь?', create_at: 1100 }),
-          post('p-dm-mine', { channel_id: 'dm1', user_id: ME.id, message: 'ага', create_at: 1200 }),
+          post('p-dm-mine', { channel_id: 'dm1', user_id: ME.id, message: 'ага', create_at: 1050 }),
         ],
       },
     },

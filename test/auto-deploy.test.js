@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createRunner } from '../src/auto-runner.js';
 import { deployJob, pickSlot, shootStand, standUrl } from '../src/auto-deploy.js';
 import { findJob, patchJob, putJob } from '../src/auto-queue.js';
 import { forgetBeads } from '../src/beads.js';
@@ -102,6 +103,40 @@ test('красная сборка: ответ в тред без повтора;
   await w.step();
   assert.equal(w.log[1], 'выкладка:7→3', 'слот выбран один раз');
 }));
+
+test('ветка не нашлась: в тред ничего, решает владелец', () => world(async (w) => {
+  const { text, result } = await w.step();
+  assert.deepEqual(w.log, []);
+  assert.deepEqual(result, { deploy: 'human' });
+  assert.match(text, /^🙋 .*`dev`/);
+  assert.match(text, /&lt;b&gt;/, 'текст просьбы экранирован');
+}, { job: { query: 'dev', chat: { channel: 'c', root: 'r', post: 'p', text: 'влил <b> в дев' } } }));
+
+test('подошло несколько MR: в тред ничего, решает владелец', () => world(async (w) => {
+  w.g = { ...w.g, listOpenMRs: async () => [{ iid: 7, source_branch: 'feature/FIT-7' }, { iid: 8, source_branch: 'feature/FIT-7-fix' }] };
+  const { text, result } = await w.step();
+  assert.deepEqual([w.log, result], [[], { deploy: 'human' }]);
+  assert.match(text, /!7.*!8/);
+}));
+
+test('Telegram не принял просьбу к владельцу: дело не закрыто, дойдёт со следующей попытки', () => world(async (w) => {
+  const said = [];
+  let [down, clock] = [true, 1];
+  const runner = createRunner({
+    stateRoot: w.root, env: {}, log: () => {}, signal: new AbortController().signal, now: () => clock, retryMs: 5, toast: () => {}, note: () => {},
+    loadCfg: () => ({ repo: 'team/front', projectDir: w.root }), makeCtx: () => ({ g: w.g, repo: 'team/front', mm: () => ({}) }),
+    say: async (_, text) => { if (down) throw new Error('лежит'); said.push(text); }, handlers: { deploy: deployJob },
+  });
+  const pass = async () => { await runner.sweep(); runner.kick('stand'); await runner.idle(); };
+  await pass();
+  assert.equal(w.read().status, 'wait');
+  down = false;
+  clock += 3_600_000;
+  await pass();
+  await pass();
+  assert.equal(said.length, 1);
+  assert.match(said[0], /^🙋/);
+}, { job: { query: 'dev' } }));
 
 test('чат упал после выкладки: повтор только отвечает, второй раз не катит', () => world(async (w) => {
   w.down = true;

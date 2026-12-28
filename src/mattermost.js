@@ -9,7 +9,7 @@ const backoff = (attempt, unit) => unit * 2 ** (attempt - 1); // 1с, 2с, 4с
 //
 // Токен сессионный, а не бота: на self-hosted инстансе Personal Access Tokens выключены,
 // и это единственный способ писать в чат от имени человека, а не от имени приложения.
-export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleepMs = 1000 } = {}) {
+export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleepMs = 1000, auto = false } = {}) {
   if (!baseUrl) {
     throw new CliError('Mattermost не настроен: нужен mattermost.baseUrl в конфиге.', 1, 'config_invalid');
   }
@@ -112,8 +112,9 @@ export function createMattermost({ baseUrl, token = '', fetchImpl = fetch, sleep
 
     // rootId — ответ в тред; без него сообщение уходит в канал отдельным постом.
     // fileIds - файлы, загруженные через upload в этот же канал.
+    // auto - пишет автономный режим: по метке слушатель отличает его пост от ответа владельца.
     post: (channelId, message, { rootId = '', fileIds = [] } = {}) =>
-      api('/posts', { method: 'POST', body: { channel_id: channelId, message, ...(rootId ? { root_id: rootId } : {}), ...(fileIds.length ? { file_ids: fileIds } : {}) } }),
+      api('/posts', { method: 'POST', body: { channel_id: channelId, message, ...(rootId ? { root_id: rootId } : {}), ...(fileIds.length ? { file_ids: fileIds } : {}), ...(auto ? { props: { fsh_auto: true } } : {}) } }),
 
     // Загрузить файл в канал, вернуть его id для post.
     async upload(channelId, name, bytes) {

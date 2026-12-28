@@ -6,6 +6,8 @@ const FROM_HOUR = 10;
 const TO_HOUR = 18;
 
 const two = (n) => String(n).padStart(2, '0');
+// «ГГГГ-ММ-ДД» по местному времени.
+export const localDay = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 export const dayMonth = (ms) => { const d = new Date(ms); return `${two(d.getDate())}.${two(d.getMonth() + 1)}`; };
 
 export function isWorkday(ms) {

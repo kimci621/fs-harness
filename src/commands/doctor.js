@@ -12,6 +12,7 @@ import { daemonSecretIssues, daemonSecretsNeeded } from '../watch.js';
 import { isPaused } from '../pause.js';
 import { bdProblem, bdVersion } from '../beads.js';
 import { cmdInit } from './init.js';
+import { localDay } from '../workdays.js';
 
 // fsh doctor — самодиагностика окружения: программы, конфиг, API, git, судья.
 // Критично то, без чего fsh не работает вообще. Опциональное пишет, что из-за него недоступно.
@@ -323,8 +324,6 @@ const SECRET_LABELS = { telegram: 'Telegram', mattermost: 'Mattermost', jira: 'J
 // Форма и существование разом: 2026-02-30 round-trip не переживёт.
 const isRealDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s)
   && new Date(Date.UTC(...s.split('-').map(Number).map((n, i) => (i === 1 ? n - 1 : n)))).toISOString().slice(0, 10) === s;
-
-const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // Контракт isPaused — кидать всё, кроме ENOENT. Доктор от этого замолчать не должен.
 function readPause() {

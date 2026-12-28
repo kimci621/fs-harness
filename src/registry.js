@@ -56,6 +56,7 @@ import { readUpLog, upLog } from './uplog.js';
 import { prepareQueue } from './auto-queue.js';
 import { STATE_ROOT } from './pause.js';
 import { getTelegramTarget, postTelegram } from './notify.js';
+import { toastOwner } from './toast.js';
 import { cmdQaBot } from './commands/qa-bot.js';
 import { cmdMentions } from './commands/mentions.js';
 
@@ -84,7 +85,8 @@ export function createCtx({ g, cfg, notify }) {
     gb: () => createGrowthBook({ ...cfg.growthbook, token: readSecret('growthbook') }),
     // Лениво: словарь нужен только TUI, у него нет CLI-команд.
     dict: () => createDict({ ...cfg.dict, token: readSecret('dict') }),
-    mm: () => createMattermost({ ...cfg.mattermost, token: readSecret('mattermost') }),
+    // auto: true - слушатель пишет сам и вне fsh up --auto.
+    mm: ({ auto: own = auto() } = {}) => createMattermost({ ...cfg.mattermost, token: readSecret('mattermost'), auto: own }),
     google: () => createGoogle({
       clientId: readSecret('google-client-id'), clientSecret: readSecret('google-client-secret'), refreshToken: readSecret('google'),
     }),
@@ -619,6 +621,7 @@ export const COMMANDS = [
           return { me, unknown: allowed.filter((n) => !known.has(n)) };
         },
         notify: async (text) => {
+          toastOwner(text);
           const t = getTelegramTarget(ctx.cfg);
           if (t) await postTelegram(t, text);
         },
@@ -647,6 +650,7 @@ export const COMMANDS = [
       log,
       auto: process.env.FS_HARNESS_AUTO === '1',
       beat: () => mark('mentions'),
+      toast: toastOwner,
       notify: async (text) => {
         const t = getTelegramTarget(ctx.cfg);
         if (t) await postTelegram(t, text);
