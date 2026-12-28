@@ -398,3 +398,26 @@ test('reviseRun: нет сессии — no_session; не pending — run_not_pe
     (e) => e.code === 'run_not_pending',
   );
 });
+
+test('publish: незапушенное после публикации уходит в left.bundle; не сохранилось - папка остаётся', async () => {
+  const go = async (name, prepare = () => {}) => {
+    const { dir, head } = makeWorktree(name);
+    writeFileSync(path.join(dir, 'draft.txt'), 'черновик\n');
+    const run = makeRun({ meta: { worktree: dir, project_dir: project, branch: `fs-harness/${name}`, base: 'origin/dev', head_sha: head, facts: {}, pre: { branch: 'b', target: 'dev' } } });
+    const bundle = path.join(run.dir, 'left.bundle');
+    prepare(bundle);
+    const said = [];
+    const res = await publishRun(run.id, { ctx: ctx(), find: () => stubSpec([]), runsDir, say: (t) => said.push(t) });
+    assert.equal(res.ok, true);
+    return { dir, bundle, said: said.join('\n') };
+  };
+  const ok = await go('left');
+  assert.equal(existsSync(ok.dir), false);
+  git(['fetch', ok.bundle, 'HEAD'], project);
+  assert.equal(git(['show', 'FETCH_HEAD:draft.txt'], project), 'черновик');
+  assert.ok(ok.said.includes(ok.bundle), ok.said);
+
+  const stuck = await go('stuck', (bundle) => mkdirSync(bundle)); // на месте файла каталог
+  assert.equal(existsSync(path.join(stuck.dir, 'draft.txt')), true);
+  assert.match(stuck.said, /не сохранил/i);
+});

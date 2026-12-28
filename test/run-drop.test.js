@@ -197,3 +197,31 @@ test('живой ран раз в минуту обновляет журнал, 
   assert.ok(Date.now() - during < 60_000);
   assert.equal(age(r), 1000);
 });
+
+test('ран успешен, а в папке осталось незапушенное: папки нет, работа в left.bundle, в журнале сказано где', async () => {
+  agent('done', `${COMMIT}; echo draft > g.txt`);
+  const r = start();
+  assert.equal((await r.run.result).ok, true);
+  assert.equal(r.meta().state, 'done');
+  assert.equal(existsSync(r.meta().worktree), false);
+  const bundle = path.join(r.dir(), 'left.bundle');
+  git(['fetch', bundle, 'HEAD'], project);
+  assert.equal(git(['show', 'FETCH_HEAD:g.txt'], project), 'draft');
+  assert.ok(readFileSync(path.join(r.dir(), 'events.jsonl'), 'utf8').includes(bundle));
+});
+
+test('ран успешен и всё запушено: left.bundle не появляется', async () => {
+  agent('done', COMMIT);
+  const r = start({ publish: ({ ws }) => { ws.git(['push', '-q', 'origin', 'HEAD:refs/heads/pushed'], ws.dir); return {}; } });
+  await r.run.result;
+  assert.equal(existsSync(r.meta().worktree), false);
+  assert.equal(existsSync(path.join(r.dir(), 'left.bundle')), false);
+});
+
+test('ран успешен, но незапушенное не сохранилось: итог прежний, папка остаётся', async () => {
+  agent('done', `${COMMIT}; echo draft > g.txt`); // один коммит мог бы совпасть по хешу с запушенным соседним тестом
+  let r;
+  r = start({ publish: () => { mkdirSync(path.join(r.dir(), 'left.bundle')); return {}; } });
+  assert.equal((await r.run.result).ok, true);
+  assert.equal(existsSync(r.meta().worktree), true);
+});

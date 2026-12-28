@@ -464,3 +464,217 @@ test('кнопку нажали под конец суток: идущую пу�
   assert.deepEqual(sweepExpiredApprovals({ root: r.runs }), [forgotten.id]);
   assert.equal(existsSync(going.worktree), true);
 });
+
+// Клон внутри игнорируемого каталога: git status самой папки рана его не показывает.
+const NESTED = 'left.cache%2Flib.bundle';
+const nested = (work = idle) => (dir) => {
+  writeFileSync(path.join(project, '.git', 'info', 'exclude'), 'cache/\n');
+  const lib = path.join(dir, 'cache', 'lib');
+  git(['clone', '-q', path.join(root, 'origin.git'), lib], root);
+  work(lib);
+  assert.equal(git(['status', '--porcelain'], dir), '', 'снаружи копия выглядит чистой');
+};
+const freshClone = () => {
+  const dir = mkdtempSync(path.join(root, 'restore-'));
+  git(['clone', '-q', path.join(root, 'origin.git'), dir], root);
+  return dir;
+};
+const stash = (dir, text) => { writeFileSync(path.join(dir, 'f.txt'), text); git(['stash'], dir); };
+
+test('вложенный клон в игнорируемом каталоге: коммиты, ветки, stash и правки уходят в свой bundle', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, nested((lib) => {
+    git(['checkout', '-qb', 'side'], lib);
+    commit(lib);
+    git(['checkout', '-q', 'main'], lib);
+    stash(lib, 'stash-1\n');
+    stash(lib, 'stash-2\n');
+    writeFileSync(path.join(lib, 'dirty.txt'), 'dirty\n');
+  }));
+  assert.equal((await r.gc()).length, 1);
+  assert.deepEqual([existsSync(run.worktree), existsSync(run.bundle)], [false, false], 'в самой папке сохранять нечего');
+  const back = freshClone();
+  git(['fetch', path.join(run.dir, NESTED), 'HEAD', '+refs/*:refs/left/*'], back);
+  assert.equal(git(['show', 'FETCH_HEAD:dirty.txt'], back), 'dirty');
+  assert.equal(git(['show', 'refs/left/heads/side:w.txt'], back), 'work');
+  const saved = git(['for-each-ref', '--format=%(refname)', 'refs/left'], back).split('\n').map((ref) => git(['show', `${ref}:f.txt`], back));
+  for (const text of ['stash-1', 'stash-2']) assert.ok(saved.includes(text), `${text} сохранён`);
+});
+
+test('вложенный git worktree с коммитом вне веток: работа уходит в bundle', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, (dir) => {
+    writeFileSync(path.join(project, '.git', 'info', 'exclude'), 'cache/\n');
+    git(['worktree', 'add', '-q', '--detach', path.join(dir, 'cache', 'lib'), 'main']);
+    commit(path.join(dir, 'cache', 'lib'));
+  });
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  const back = freshClone();
+  git(['fetch', path.join(run.dir, NESTED), 'HEAD'], back);
+  assert.equal(git(['show', 'FETCH_HEAD:w.txt'], back), 'work');
+});
+
+test('вложенный клон без незапушенного уборке не мешает', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, nested());
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  assert.deepEqual(readdirSync(run.dir), ['meta.json']);
+});
+
+test('вложенную копию не сохранить: папка остаётся', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, nested(commit));
+  mkdirSync(path.join(run.dir, NESTED)); // на месте файла каталог: записать некуда
+  const said = [];
+  assert.deepEqual(await r.gc({ say: (t) => said.push(t) }), []);
+  assert.equal(existsSync(path.join(run.worktree, 'cache', 'lib', 'w.txt')), true);
+  assert.match(said.join('\n'), /не сохранил/i);
+});
+
+test('вложенный репозиторий без коммитов: пустой не мешает, файлы из него сохраняются', async () => {
+  const r = rig();
+  const init = (fill) => nested((lib) => { rmSync(lib, { recursive: true }); git(['init', '-q', lib], root); fill(lib); });
+  const empty = r.add({ state: 'abandoned' }, init(idle));
+  const files = r.add({ state: 'abandoned' }, init((lib) => writeFileSync(path.join(lib, 'a.txt'), 'a\n')));
+  await r.gc();
+  assert.deepEqual([empty, files].map((x) => [existsSync(x.worktree), existsSync(path.join(x.dir, NESTED))]), [[false, false], [false, true]]);
+  const back = freshClone();
+  git(['fetch', path.join(files.dir, NESTED), 'HEAD'], back);
+  assert.equal(git(['show', 'FETCH_HEAD:a.txt'], back), 'a');
+});
+
+test('origin вложенного клона лежит в той же папке: сервером его не считаем, bundle полный', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, nested((lib) => {
+    commit(lib);
+    git(['clone', '-q', lib, `${lib}2`], root);
+    git(['reset', '-q', '--hard', 'HEAD~1'], lib); // коммит остался только в клоне клона
+  }));
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  const back = freshClone();
+  git(['fetch', path.join(run.dir, 'left.cache%2Flib2.bundle'), 'HEAD'], back);
+  assert.equal(git(['show', 'FETCH_HEAD:w.txt'], back), 'work');
+});
+
+test('сабмодуль папки рана: его ветки и stash сохраняются, git хранит их вне самой папки', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, (dir) => {
+    git(['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', path.join(root, 'origin.git'), 'sm'], dir);
+    const sm = path.join(dir, 'sm');
+    git(['checkout', '-qb', 'side'], sm);
+    commit(sm);
+    git(['checkout', '-q', 'main'], sm);
+    stash(sm, 'stash\n');
+  });
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  const back = freshClone();
+  git(['fetch', path.join(run.dir, 'left.sm.bundle'), '+refs/*:refs/left/*'], back);
+  assert.equal(git(['show', 'refs/left/heads/side:w.txt'], back), 'work');
+  assert.equal(git(['show', 'refs/left/fsh-stash/0:f.txt'], back), 'stash');
+});
+
+test('длинный русский путь вложенной копии влезает в имя файла', async () => {
+  const r = rig();
+  const deep = path.join('cache', 'проверка-миграции', 'временная-копия-бэкенда', 'репозиторий');
+  const run = r.add({ state: 'abandoned' }, (dir) => {
+    nested()(dir);
+    git(['clone', '-q', path.join(root, 'origin.git'), path.join(dir, deep)], root);
+    commit(path.join(dir, deep));
+  });
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  assert.equal(existsSync(path.join(run.dir, `left.${deep.replaceAll('/', '%2F')}.bundle`)), true);
+});
+
+test('упавший ран с работой только во вложенном клоне ждёт срока, а не суток', async () => {
+  const r = rig();
+  const run = r.add({ created_at: iso(Date.now() - 2 * DAY) }, nested(commit));
+  assert.deepEqual(await r.gc(), []);
+  assert.equal(existsSync(run.worktree), true);
+});
+
+test('папка без журнала и папка задачи с работой только во вложенном клоне остаются, о них сказано', async () => {
+  const r = rig();
+  const orphan = r.add({}, nested((lib) => stash(lib, 'x\n')));
+  rmSync(orphan.dir, { recursive: true });
+  const task = r.add({ branch: 'feature/FIT-88', isolation: 'task-worktree' }, (dir) => { git(['checkout', '-qb', 'feature/FIT-88'], dir); nested(commit)(dir); });
+  const said = [];
+  assert.deepEqual(await r.gc({ now: Date.now() + 9 * DAY, say: (t) => said.push(t) }), []);
+  for (const x of [orphan, task]) {
+    assert.equal(existsSync(x.worktree), true);
+    assert.ok(said.some((t) => t.includes(x.worktree)), said.join('\n'));
+  }
+});
+
+test('ротация журнала бережёт и bundle вложенной копии', () => {
+  const r = rig();
+  const kept = r.add({ created_at: iso(Date.now() - 2 * DAY) });
+  writeFileSync(path.join(kept.dir, NESTED), 'x');
+  assert.deepEqual(pruneRuns({ root: r.runs, keep: 0 }), []);
+});
+
+test('аппрув протух: onExpired получает все сохранённые файлы', () => {
+  const r = rig();
+  const waits = { state: 'pending_approval', approval: { nonce: 'n', issued_at: iso(Date.now() - 2 * DAY) } };
+  const run = r.add(waits, (dir) => { nested(commit)(dir); commit(dir); });
+  let left;
+  sweepExpiredApprovals({ root: r.runs, onExpired: (_, files) => { left = files; } });
+  assert.deepEqual(left?.toSorted(), [run.bundle, path.join(run.dir, NESTED)].toSorted());
+});
+
+test('отклонённый ран, чью работу не удалось сохранить сразу: уборка досохраняет и удаляет папку', async () => {
+  const r = rig();
+  const run = r.add({ state: 'rejected' }, commit);
+  await r.gc();
+  assert.deepEqual([existsSync(run.worktree), existsSync(run.bundle)], [false, true]);
+});
+
+test('origin вложенного клона задан относительным путём внутри папки: это тоже не сервер', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, nested((lib) => {
+    commit(lib);
+    git(['clone', '-q', lib, `${lib}2`], root);
+    git(['remote', 'set-url', 'origin', '../lib'], `${lib}2`);
+    git(['reset', '-q', '--hard', 'HEAD~1'], lib);
+  }));
+  await r.gc();
+  const back = freshClone();
+  git(['fetch', path.join(run.dir, 'left.cache%2Flib2.bundle'), 'HEAD'], back);
+  assert.equal(git(['show', 'FETCH_HEAD:w.txt'], back), 'work');
+});
+
+test('пустой git init на виду и файл с именем HEAD сохранению не мешают', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, (dir) => {
+    commit(dir);
+    git(['init', '-q', path.join(dir, 'sandbox')], root);
+    writeFileSync(path.join(dir, 'HEAD'), 'x\n');
+  });
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  git(['fetch', run.bundle, 'HEAD']);
+  assert.equal(git(['show', 'FETCH_HEAD:HEAD']), 'x');
+});
+
+test('rebase --autostash встал на конфликте: отложенные правки тоже сохраняются', async () => {
+  const r = rig();
+  const run = r.add({ state: 'abandoned' }, (dir) => {
+    const put = (text) => { writeFileSync(path.join(dir, 'f.txt'), text); git(['commit', '-qam', text], dir); };
+    git(['checkout', '-q', '--detach'], dir);
+    put('theirs');
+    const theirs = git(['rev-parse', 'HEAD'], dir);
+    git(['checkout', '-q', '-'], dir);
+    put('ours');
+    commit(dir);
+    writeFileSync(path.join(dir, 'w.txt'), 'отложено\n');
+    assert.throws(() => git(['rebase', '--autostash', theirs], dir));
+  });
+  await r.gc();
+  assert.equal(existsSync(run.worktree), false);
+  git(['fetch', run.bundle, 'refs/worktree/fsh-autostash']);
+  assert.equal(git(['show', 'FETCH_HEAD:w.txt']), 'отложено');
+});

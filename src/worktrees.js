@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { GIT_MAX_BUFFER, GONE, WORKTREE_ROOT, dropFolder, makeGit, removeWorktree } from './workspace.js';
 import { RUNS_DIR, readMetas } from './agent/journal.js';
-import { hasLocalWork, saveLocalWork } from './left-work.js';
+import { findCopies, hasLocalWork, losesWork, saveLocalWork } from './left-work.js';
 import { stopLeft } from './tmp.js';
 import { expandHome } from './config.js';
 import { CliError } from './errors.js';
@@ -91,14 +91,14 @@ export function listWorktrees({
     // Классификация статуса:
     // run-alive: живой ран (running / pending_approval)
     // task: ветка не fs-harness/* (task-worktree под задачу)
-    // run-done: завершённый ран (done / failed / expired) или брошенный (abandoned)
+    // run-done: завершённый ран (done / failed / expired / rejected) или брошенный (abandoned)
     // orphan: сирота (рана в журнале нет)
     let status = 'orphan';
     if (meta?.state === 'running' || meta?.state === 'pending_approval') {
       status = 'run-alive';
     } else if (branch && !branch.startsWith('fs-harness/')) {
       status = 'task';
-    } else if (meta && ['done', 'failed', 'expired', 'abandoned'].includes(meta.state)) {
+    } else if (meta && ['done', 'failed', 'expired', 'abandoned', 'rejected'].includes(meta.state)) {
       status = 'run-done';
     } else {
       status = 'orphan';
@@ -189,6 +189,7 @@ const MR_OVER = { merged: 'MR влит', closed: 'MR закрыт' };
 async function uselessBecause({ id, meta }, runs, mrState) {
   if (meta.state === 'abandoned') return 'ран брошен: его процесс умер';
   if (meta.state === 'expired') return 'аппрув протух';
+  if (meta.state === 'rejected') return 'ран отклонён';
   if (meta.state !== 'failed' || !meta.repo || !meta.mr) return null;
   const again = runs.some((r) => r.id !== id && r.meta.repo === meta.repo && r.meta.mr === meta.mr && r.meta.action === meta.action
     && Date.parse(r.meta.created_at) > Date.parse(meta.created_at));
@@ -333,18 +334,15 @@ const listCopies = (git) => git(['worktree', 'list', '--porcelain']).split('\n\n
   branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1],
 }));
 
-// Что стоит за папкой перед удалением. Рабочие копии ищем на любой глубине: агенты кладут их и в игнорируемые каталоги.
+// Что стоит за папкой перед удалением.
 // keep - удаление унесёт незапушенное, запертую копию или репозиторий, на котором держится копия снаружи.
 // owners - чужие репозитории, где останутся записи об удалённых копиях.
 function inspect(dir) {
   const id = inode(dir);
   const inside = (p) => withParents([realpathSync(p)]).has(id);
-  const found = execFileSync('find', [dir, '-name', 'node_modules', '-prune', '-o', '-name', '.git', '-print0', '-prune'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER,
-  });
   const owners = new Set();
-  const keep = found.split('\0').filter(Boolean).map((p) => path.dirname(p)).some((repo) => {
-    if (hasLocalWork(repo)) return true;
+  const keep = findCopies(dir).some((repo) => {
+    if (losesWork(repo, dir)) return true;
     const git = makeGit(repo);
     if (existsSync(path.resolve(repo, git(['rev-parse', '--git-path', 'locked'])))) return true;
     const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -352,9 +350,7 @@ function inspect(dir) {
       owners.add(common);
       return false;
     }
-    // Репозиторий уйдёт целиком: с остальными ветками и stash.
-    return git(['rev-list', '--count', '--exclude=refs/tags/*', '--all', '--not', '--remotes']) !== '0'
-      || listCopies(git).some((w) => existsSync(w.path) && !inside(w.path));
+    return listCopies(git).some((w) => existsSync(w.path) && !inside(w.path));
   });
   return { keep, owners };
 }

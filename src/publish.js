@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { makeGit, reopenRunWorkspace, removeWorktree } from './workspace.js';
+import { saveBeforeDrop } from './left-work.js';
 import { readRun, patchRunMeta, appendEvent, saveArtifact, runIsActive, sweepExpiredApprovals, RUNS_DIR } from './agent/journal.js';
 import { readReport } from './gates.js';
 import { resolveTarget, spawnSession, reviseMessage, SESSION_ARGS } from './engine.js';
@@ -50,6 +51,13 @@ async function targetFor(kind, ctx, m) {
   }
   if (m.mr == null || !m.source_branch) throw new CliError('В meta нет MR или ветки — публиковать нечего.', 1, 'run_not_publishable');
   return { iid: m.mr, source_branch: m.source_branch, target_branch: m.target_branch, title: m.mr_title ?? '', web_url: m.mr_url };
+}
+
+// Опубликовано: папка не нужна, незапушенное из неё остаётся в журнале.
+// task-worktree и checkout здесь не удаляются — это делает cleanup по режиму.
+function dropWorkspace(run, m, a, ws, say) {
+  const temporary = (m.isolation ?? a.isolation) === 'ephemeral-worktree';
+  ws.cleanup(temporary && saveBeforeDrop(run, ws.dir, ws.branch, say) === null);
 }
 
 function dropExpiredWorktree(run) {
@@ -180,8 +188,7 @@ export async function publishRun(runId, deps = {}) {
   appendEvent(saved, { t: 'done', ok: true, result: res });
   saveArtifact(saved, 'result.json', res);
   patchRunMeta(saved, { state: 'done', pid: null, error: null });
-  // task-worktree и checkout здесь не удаляются — это делает cleanup по режиму.
-  ws.cleanup(false);
+  dropWorkspace(saved, m, a, ws, say);
 
   if (notify) {
     const tg = getTelegramTarget(ctx.cfg);
@@ -294,6 +301,6 @@ export async function reviseRun(runId, deps = {}) {
   appendEvent(saved, { t: 'done', ok: true, result: res });
   saveArtifact(saved, 'result.json', res);
   patchRunMeta(saved, { state: 'done', pid: null, error: null });
-  ws.cleanup(false);
+  dropWorkspace(saved, m, a, ws, say);
   return res;
 }

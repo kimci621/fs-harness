@@ -7,12 +7,13 @@ import { createCtx, findCommand, ACTIONS } from '../registry.js';
 import { getTelegramTarget } from '../notify.js';
 import { publishRun, reviseRun } from '../publish.js';
 import { runActionCLI } from '../engine.js';
-import { readRun, patchRunMeta, listRuns, sweepExpiredApprovals, RUNS_DIR } from '../agent/journal.js';
+import { readRun, patchRunMeta, listRuns, sweepExpiredApprovals, hasFolder, RUNS_DIR } from '../agent/journal.js';
 import { spawnAgent } from '../agent/spawn.js';
 import { resolveAgent } from '../agents.js';
 import { parseClaudeLine, parseAgyLine, parseOpencodeLine } from '../agent/stream.js';
 import { listJobs } from '../queue.js';
 import { removeWorktree, makeGit } from '../workspace.js';
+import { saveBeforeDrop } from '../left-work.js';
 import {
   getUpdates, handleUpdate, answerCallbackQuery, editMessageReplyMarkup,
   loadBotState, saveBotState, sendMessage,
@@ -149,7 +150,7 @@ export async function cmdBot(opts = {}, deps = {}) {
             const m = JSON.parse(readRun(run.id, { root: runsDir ?? RUNS_DIR }).read('meta.json'));
             if (m.worktree && m.project_dir) removeWorktree(makeGit(m.project_dir), m.worktree, m.branch);
             if (m.approval?.chat_id) {
-              fire(() => sayTo(m.approval.chat_id, `Аппрув рана ${run.id} протух, worktree убран.${left ? ` Незапушенное сохранил: <code>${escapeHtml(left)}</code>` : ''}`));
+              fire(() => sayTo(m.approval.chat_id, `Аппрув рана ${run.id} протух, worktree убран.${left.length ? ` Незапушенное сохранил: ${left.map((f) => `<code>${escapeHtml(f)}</code>`).join(', ')}` : ''}`));
             }
           } catch { /* уборка уже сделана/не нужна */ }
         },
@@ -811,14 +812,15 @@ async function runCallback(cb, d) {
 
   if (cb.cmd === 'rej') {
     patchRunMeta({ id: cb.runId, root }, { state: 'rejected' });
-    if (m.worktree && m.project_dir) {
+    const said = [];
+    if (hasFolder(m) && m.project_dir && saveBeforeDrop(saved, m.worktree, m.branch, (t) => said.push(t))) {
       try { removeWorktree(makeGit(m.project_dir), m.worktree, m.branch); } catch { /* уже нет */ }
     }
     await answerCallbackQuery(t.token, cb.callbackId, { text: 'Отклонено', fetchImpl }).catch(() => {});
     if (cb.chatId != null && cb.messageId != null) {
       await editMessageReplyMarkup(t.token, cb.chatId, cb.messageId, { reply_markup: null, fetchImpl }).catch(() => {});
     }
-    await sayTo(cb.chatId, `🚫 Ран <code>${cb.runId}</code> отклонён, worktree убран.`);
+    await sayTo(cb.chatId, `🚫 Ран <code>${cb.runId}</code> отклонён${existsSync(m.worktree ?? '') ? '' : ', worktree убран'}.${said.map((t) => `\n${escapeHtml(t)}`).join('')}`);
     return;
   }
 

@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import path from 'node:path';
 import { setImmediate as turn } from 'node:timers/promises';
 import { createEventStream } from './agent/events.js';
 import { parseClaudeLine, parseAgyLine, parseOpencodeLine } from './agent/stream.js';
@@ -21,7 +20,7 @@ import { pickTier, tierAgents } from './tier.js';
 import { confirm } from './ui.js';
 import { makeLogger, finish } from './output.js';
 import { fmtDuration, hhmmss } from './format.js';
-import { saveLocalWork } from './left-work.js';
+import { saveBeforeDrop } from './left-work.js';
 import { dropRunTmp, runTmp, TMP_RULE, unlinkRunTmp } from './tmp.js';
 import { getTelegramTarget, postTelegram, runMessage } from './notify.js';
 import { approvalNonce, sendApprovalRequest } from './tgbot.js';
@@ -355,15 +354,11 @@ export function runAction(spec, ctx, input, opts = {}) {
     x.phase('publish', 'done');
   }
 
-  // Папка брошенного рана не нужна, а незапушенное из неё остаётся в журнале.
+  // Папка больше не нужна, а незапушенное из неё остаётся в журнале. saved: null - ещё не сохраняли или не вышло.
+  let saved = null;
   function keepAfterDrop() {
-    try {
-      saveLocalWork(runDir, ws.dir, ws.branch);
-      return false;
-    } catch (err) {
-      x.say(`⚠ Незапушенную работу не сохранил, папка остаётся: ${err.message}`);
-      return true;
-    }
+    saved ??= saveBeforeDrop(runDir, ws.dir, ws.branch, x.say);
+    return saved === null;
   }
 
   // Папка упавшего рана остаётся, если так настроено (по умолчанию) или её ещё можно доиграть, пересудить, допушить.
@@ -488,13 +483,12 @@ export function runAction(spec, ctx, input, opts = {}) {
     } catch (err) {
       if (keep && !worthKeeping(err)) {
         keep = keepAfterDrop();
-        const bundle = path.join(runDir.dir, 'left.bundle');
-        if (!keep) err.message = err.message.replace(`Worktree сохранён: ${ws.dir}`, existsSync(bundle) ? `Папка удалена, работа в ${bundle}` : 'Папка удалена, незапушенного в ней не было');
+        if (!keep) err.message = err.message.replace(`Worktree сохранён: ${ws.dir}`, saved.length ? `Папка удалена, работа в ${saved.join(', ')}` : 'Папка удалена, незапушенного в ней не было');
       }
       throw err;
     } finally {
       // Без return: он проглатывал летящее исключение и действие возвращало undefined.
-      if (ws && dropped() && (meta?.isolation ?? a.isolation) === 'ephemeral-worktree') keep = keepAfterDrop();
+      if (ws && (!keep || dropped()) && (meta?.isolation ?? a.isolation) === 'ephemeral-worktree') keep = keepAfterDrop();
       if (ws) ws.cleanup(keep);
       try {
         if (runDir) (keep ? unlinkRunTmp : dropRunTmp)(runDir);

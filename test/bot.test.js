@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cmdBot } from '../src/commands/bot.js';
@@ -258,6 +258,38 @@ test('bot: reject — state rejected, worktree убран, кнопки снят
   const edits = f.log.filter((x) => x.method === 'editMessageReplyMarkup');
   assert.ok(edits.length >= 1, 'кнопки сняты');
   rmSync(localState, { recursive: true, force: true });
+});
+
+test('bot: reject - незапушенное в left.bundle, владелец видит где; не сохранилось - папка остаётся', async () => {
+  for (const stuck of [false, true]) {
+    const f = makeFetch();
+    const localState = mkdtempSync(path.join(root, 'st-rej-'));
+    const wt = path.join(root, `wt-rej-left-${stuck}`);
+    git(['worktree', 'add', '--detach', wt, 'origin/main'], project);
+    writeFileSync(path.join(wt, 'draft.txt'), 'черновик\n');
+    const run = createRun('conflict', { root: runsDir });
+    const bundle = path.join(run.dir, 'left.bundle');
+    if (stuck) mkdirSync(bundle); // на месте файла каталог
+    saveArtifact(run, 'meta.json', {
+      id: run.id, action: 'conflict', mr: 8, worktree: wt, project_dir: project, branch: null, state: 'pending_approval', isolation: 'ephemeral-worktree',
+      approval: { nonce: 'n', issued_at: new Date().toISOString(), run: run.id },
+    });
+    f.pushUpdates([]);
+    f.pushUpdates([{ update_id: 30, callback_query: { id: 'cr', data: `rej:${run.id}:n`, from: { id: MY_ID }, message: { chat: { id: 555 }, message_id: 3 } } }]);
+    f.pushUpdates([]);
+    await cmdBot({}, { env: {}, loadCfg: cfgBase, fetchImpl: f.fetchImpl, sleep, log, cycles: 2, runsDir, stateRoot: localState });
+    assert.equal(JSON.parse(readFileSync(path.join(run.dir, 'meta.json'), 'utf8')).state, 'rejected');
+    assert.equal(existsSync(wt), stuck);
+    const text = f.log.filter((x) => x.method === 'sendMessage').map((x) => x.body.text).join('\n');
+    if (stuck) {
+      assert.match(text, /не сохранил/i);
+      assert.ok(text.includes(wt), text);
+    } else {
+      assert.ok(text.includes(bundle), text);
+      git(['fetch', bundle, 'HEAD'], project);
+      assert.equal(git(['show', 'FETCH_HEAD:draft.txt'], project), 'черновик');
+    }
+  }
 });
 
 test('bot: команды MR (/mr, /jobs, /comments, /deploy)', async () => {

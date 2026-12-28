@@ -52,7 +52,8 @@ export function pruneRuns({
           pid = meta.pid ?? null;
           folder = hasFolder(meta);
         } catch {}
-        return { id, dir, createdAt, state, pid, folder };
+        const left = readdirSync(dir).some((name) => /^left\..*bundle$/.test(name));
+        return { id, dir, createdAt, state, pid, folder, left };
       } catch {
         return null;
       }
@@ -74,8 +75,8 @@ export function pruneRuns({
   }
 
   // 2. Прун по количеству (keep)
-  // Незапушенную работу убранной папки (left.bundle) число ранов не вытесняет: неделю она ждёт человека.
-  const remaining = candidates.filter((e) => !toDelete.has(e) && !(now - e.createdAt < 7 * 86_400_000 && existsSync(path.join(e.dir, 'left.bundle'))));
+  // Незапушенную работу убранной папки (left*.bundle) число ранов не вытесняет: неделю она ждёт человека.
+  const remaining = candidates.filter((e) => !toDelete.has(e) && !(now - e.createdAt < 7 * 86_400_000 && e.left));
   if (typeof keep === 'number' && keep >= 0) {
     for (const e of remaining.slice(keep)) {
       toDelete.add(e);
@@ -94,7 +95,7 @@ export function pruneRuns({
 
 const APPROVAL_TTL_MS = 24 * 3600 * 1000;
 
-// Просроченный аппрув гасим сами: сутки без кнопки — state expired, worktree убирает onExpired(run, путь к незапушенному).
+// Просроченный аппрув гасим сами: сутки без кнопки — state expired, worktree убирает onExpired(run, пути к незапушенному).
 // Незапушенное не сохранилось - папка остаётся, её заберёт gc.
 export function sweepExpiredApprovals({ root = RUNS_DIR, now = Date.now(), ttlMs = APPROVAL_TTL_MS, onExpired } = {}) {
   if (!existsSync(root)) return [];
@@ -113,7 +114,7 @@ export function sweepExpiredApprovals({ root = RUNS_DIR, now = Date.now(), ttlMs
     // nonce погашен - кнопку уже нажали. Публикации даём ещё один срок, папку из-под неё не убираем.
     if (!Number.isFinite(issued) || now - issued < (meta.approval.nonce === null ? 2 : 1) * ttlMs) continue;
     const run = { id, dir };
-    let left = null;
+    let left = [];
     let kept = false;
     try {
       if (hasFolder(meta)) {
