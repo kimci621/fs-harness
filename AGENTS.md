@@ -35,6 +35,9 @@ src/commands/bot.js     fsh bot: демон бота (цикл getUpdates, ко�
 src/jira.js             Jira REST: чтение и записи (статус, спринт, комментарий, поле, вложения), fetch инжектируется (тесты)
 src/commands/task.js    ветка задачи, push с открытием MR и submit (снять draft, Jira в ревью, пост в MM): гарды защищённых веток и грязного дерева
 src/growthbook.js       GrowthBook REST: фича-флаги (list/get/create/toggle/delete), fetch инжектируется (тесты)
+src/inbox.js            входящие для fsh inbox: загрузка источников, отметка прочитанным, напоминания, лимиты; состояние в ~/.local/state/fs-harness/inbox/<источник>.json
+src/chrome.js           вкладки Chrome через osascript: показать уже открытый сайт из inbox.links вместо новой вкладки
+src/google.js           Google: вход через loopback (PKCE), непрочитанное Gmail, встречи на сегодня; fetch инжектируется (тесты)
 src/mattermost.js       Mattermost REST: вход по паролю, me, отправка в канал, fetch инжектируется (тесты)
 src/dict.js             REST словаря бэкенда (rest-token): CRUD + refresh кэша, fetch инжектируется (тесты)
 src/config.js           конфиг v1/v2 (~/.config/gl-helper/config.json), миграция v1 в памяти, выбор активного проекта, resolveProject (бэкенд)

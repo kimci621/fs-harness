@@ -381,6 +381,8 @@ export function loadConfig(env = process.env, { project, file, cwd } = {}) {
       // Каналы сливаем, а не перекрываем: у проекта свой review поверх общих сценариев.
       channels: { ...(v2.mattermost?.channels || {}), ...(p.mattermost?.channels || {}) },
     },
+    // Рабочий профиль Chrome и ссылки для fsh inbox open.
+    inbox: v2.inbox,
     judge: {
       ...DEFAULTS.judge,
       ...(v2.judge || {}),
