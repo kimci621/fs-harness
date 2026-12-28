@@ -40,6 +40,12 @@ test('findTaskBranch: находит ветку через gitImpl', () => {
   assert.equal(findTaskBranch('/fake', 'FD-9999', { gitImpl: emptyGit }), null);
 });
 
+test('findTaskBranch: FIT-1 не берёт ветку FIT-12', () => {
+  assert.equal(findTaskBranch('/fake', 'FIT-1', { gitImpl: () => '  feature/FIT-12-pay' }), null);
+  const both = () => '  feature/FIT-12-pay\n  remotes/origin/feature/FIT-1-login';
+  assert.equal(findTaskBranch('/fake', 'FIT-1', { gitImpl: both }), 'feature/FIT-1-login');
+});
+
 test('getBranchDiffStat: запрашивает diff stat ветки', () => {
   const fakeGit = (args) => {
     if (args[2] === 'origin/dev...feature/test') {

@@ -1,5 +1,8 @@
 import { CliError } from './errors.js';
 
+// Часть имени ветки; число на краю совпадает целиком: FIT-1 не находит FIT-12.
+export const branchRe = (query) => new RegExp(`${/^\d/.test(query) ? '(?<!\\d)' : ''}${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${/\d$/.test(query) ? '(?!\\d)' : ''}`, 'i');
+
 // Находит MR по номеру (!2547, 2547) или по части имени source-ветки (неточное, case-insensitive).
 export async function resolveMR(g, repo, query) {
   const q = String(query ?? '').trim();
@@ -12,8 +15,8 @@ export async function resolveMR(g, repo, query) {
   }
 
   const mrs = await g.listOpenMRs(repo);
-  const needle = q.toLowerCase();
-  const hits = mrs.filter((m) => String(m.source_branch || '').toLowerCase().includes(needle));
+  const needle = branchRe(q);
+  const hits = mrs.filter((m) => needle.test(String(m.source_branch || '')));
 
   if (hits.length === 1) {
     // Полный объект MR: list-ответ не содержит head_pipeline.

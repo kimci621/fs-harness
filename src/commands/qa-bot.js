@@ -11,6 +11,7 @@ import { CliError } from '../errors.js';
 import { createMattermost } from '../mattermost.js';
 import { isLimitText, limitError } from '../limits.js';
 import { makeGit } from '../workspace.js';
+import { branchRe } from '../resolve.js';
 import { createJira } from '../jira.js';
 import { voiceText } from '../prompts.js';
 import { createGlab } from '../glab.js';
@@ -46,7 +47,8 @@ export function findTaskBranch(projectDir, taskKey, { gitImpl } = {}) {
     const out = git(['branch', '-a', '--list', `*${taskKey}*`], projectDir, { allowFail: true });
     if (!out) return null;
     const lines = out.split('\n').map((l) => l.trim().replace(/^[*+]\s+/, '')).filter(Boolean);
-    const matching = lines.filter((l) => l.toLowerCase().includes(taskKey.toLowerCase()));
+    const re = branchRe(taskKey);
+    const matching = lines.filter((l) => re.test(l));
     if (!matching.length) return null;
     const local = matching.find((l) => !l.startsWith('remotes/'));
     return local || matching[0].replace(/^remotes\/origin\//, '');
