@@ -2,6 +2,8 @@ import { ciFixAction } from './actions/ci-fix.js';
 import { cmdMM, findTaskPost } from './commands/mm.js';
 import { expandHome } from './config.js';
 import { CliError } from './errors.js';
+import { recordStep } from './auto-queue.js';
+import { UNTIL_ANSWER } from './asks.js';
 import { keyFromBranch } from './jira.js';
 import { runActionCLI } from './engine.js';
 import { escapeHtml } from './tgbot.js';
@@ -32,7 +34,7 @@ export async function ciJob(job, { cfg, ctx, signal, stateRoot }, { run = runAct
     noApprovals: true, gates: true, signal, limitsRoot: stateRoot,
   });
   const title = escapeHtml(job.title);
-  if (res.hand_to_human) return { text: `🙋 CI красный, сам не починил: ${title}\n${escapeHtml(res.reason)}`, result: { ci: 'human' } };
+  if (res.hand_to_human) return { text: `🙋 CI красный, сам не починил: ${title}\n${escapeHtml(res.reason)}`, result: { ci: 'human' }, toast: true };
   if (res.retried) return { text: `🔁 CI упал не из-за кода, перезапустил ${res.retried.map(escapeHtml).join(', ')}: ${title}\n${job.url}`, result: { ci: 'retried' } };
   if (res.skipped) return { result: { ci: 'skipped' } };
   return { text: `🔧 Починил CI (${res.failed_jobs.map(escapeHtml).join(', ')}): ${title}\n${job.url}`, result: { ci: 'fixed' } };
@@ -47,13 +49,33 @@ export async function remindJob(job, { ctx, now }, { find = findTaskPost, mm = c
   const title = `!${job.iid} ${escapeHtml(mr.title)}`;
   const since = dayMonth(Number(String(job.print).split(':')[0]));
   const key = keyFromBranch(mr.source_branch);
-  const root = key ? (await find(ctx, key)).root : null;
+  const root = key ? (await find(ctx, key, { iid: job.iid, deep: true })).root : null;
   if (!root) return { text: `🙋 ${title} ждёт ревью с ${since}, а своего поста о нём в канале ревью я не нашёл. Напомни сам: ${mr.web_url}`, result: { remind: 'no_thread' } };
   // Логины GitLab и Mattermost совпадают не у всех: зовём только тех, кто в чате есть.
   const logins = (mr.reviewers ?? []).map((r) => r.username);
   const known = logins.length ? ((await ctx.mm().usersByUsernames(logins)) ?? []).map((u) => `@${u.username}`) : [];
   const text = `${known.length ? `${known.join(' ')} н` : 'Н'}апоминаю про ревью, MR ждёт с ${since}: ${mr.web_url}`;
-  const sent = await mm(ctx, ['reply', key, text], { yes: true, asObject: true });
+  const sent = await mm(ctx, ['reply', key, text], { yes: true, asObject: true, iid: job.iid, deep: true });
   const last = job.turn >= MAX_REMINDS ? ' Это третий раз, дальше сам не напоминаю.' : '';
   return { text: `🔔 Напомнил про ревью ${title}: ${sent.post_url ?? mr.web_url}.${last}`, result: { remind: 'sent' } };
+}
+
+const CLOSE = 'Закрыть MR';
+
+// Поста о сдаче нет: скорее всего, его удалили вместе с задачей. Закрывает MR только кнопка владельца.
+export async function remindOrAsk(job, api, deps) {
+  if (job.muted) return { result: { remind: 'muted' } };
+  const res = await remindJob(job, api, deps);
+  if (res.result.remind !== 'no_thread') return res;
+  const { ctx, ask, stateRoot, signal, now, log, retryMs } = api;
+  const { answer } = await ask({
+    ...UNTIL_ANSWER, key: 'no-post', options: [CLOSE, 'Оставить и больше не напоминать'],
+    text: `MR ждёт ревью, а твоего поста о нём в канале ревью нет. Если его удалили, MR можно закрыть.\n${job.url}`,
+  });
+  if (answer === CLOSE) {
+    await ctx.g.updateMR(ctx.repo, job.iid, { state_event: 'close' });
+    return { text: `🗑 Закрыл ${escapeHtml(job.title)}: ${job.url}`, result: { remind: 'closed' } };
+  }
+  await recordStep(stateRoot, job, { muted: true }, { signal, now, log, retryMs });
+  return { result: { remind: 'muted' } };
 }

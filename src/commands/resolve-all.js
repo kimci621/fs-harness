@@ -14,6 +14,7 @@ import { makeGit } from '../workspace.js';
 import { makeLogger, finish } from '../output.js';
 import { confirm } from '../ui.js';
 import { CliError } from '../errors.js';
+import { truncate } from '../format.js';
 
 // Конфликт и отставание считаем локально, как conflict: поле GitLab при "unchecked" врёт.
 export function gitProbe(projectDir) {
@@ -55,7 +56,7 @@ export async function findCandidates(ctx, probe, only = []) {
 
 // Провал действия: id рана, где упало и чем доигрывать. Дошёл до verify, но не судья — значит publish.
 export function failure(err, runsDir) {
-  const out = { status: 'failed', code: err.code ?? 'failed', error: err.message, ...(err.transient ? { transient: true, retry_after: err.retry_after ?? null } : {}) };
+  const out = { status: 'failed', code: err.code ?? 'failed', error: err.message, ...(err.question ? { question: err.question } : {}), ...(err.transient ? { transient: true, retry_after: err.retry_after ?? null } : {}) };
   if (!err.run) return out;
   let verified = false;
   try {
@@ -81,11 +82,16 @@ export function mmText(threads, sync = null) {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
+// Реплика в тред, где попросили посмотреть комментарии: что ответил по каждому, вместе с причинами отказа.
+export const chatText = (threads, url) => [
+  `Разобрал комментарии в MR, треды закрыл: ${url}`, ...(threads.answers ?? []).map((a) => `- ${truncate(a.replace(/\s+/g, ' '), 300)}`),
+].join('\n');
+
 async function runStep(env, spec, iid, extra) {
   try {
     const res = await env.runAction(spec, env.ctx, [String(iid)], { ...env.optsFor(spec), ...extra });
     if (res?.pending_approval) return { status: 'pending', runId: res.run, hint: `fsh publish ${res.run}` };
-    if (res?.skipped) return { status: 'skipped' };
+    if (res?.skipped) return { status: 'skipped', ...(res.owner?.length ? { owner: res.owner } : {}) };
     return { status: 'done', runId: res.run, res };
   } catch (err) {
     return failure(err, env.runsDir);
@@ -112,18 +118,19 @@ export async function processMR(c, env) {
     else if (c.threads) {
       const r = await runStep(env, threadsAction, c.iid, {});
       threads = r.res
-        ? { status: r.status, runId: r.runId, replied: r.res.replied ?? [], resolved: r.res.resolved ?? [], commits_ahead: r.res.commits_ahead ?? 0, head_sha: r.res.head_sha, cross_review: r.res.cross_review ?? null }
+        ? { status: r.status, runId: r.runId, replied: r.res.replied ?? [], resolved: r.res.resolved ?? [], commits_ahead: r.res.commits_ahead ?? 0, head_sha: r.res.head_sha, cross_review: r.res.cross_review ?? null, answers: r.res.answers ?? [], ...(r.res.owner?.length ? { owner: r.res.owner } : {}) }
         : r;
     }
 
     let mm = { status: 'not_needed' };
     // Синхронизация от target — не новость для чата: реплика только за работу с тредами.
     if (threads.status === 'done' && (threads.replied.length || threads.commits_ahead)) {
-      const key = keyFromBranch(c.branch);
+      // Просили в чате - отвечаем туда, где просили.
+      const key = env.replyTo?.post ?? keyFromBranch(c.branch);
       if (!key) mm = { status: 'no_key' };
       else {
         try {
-          await env.mm(env.ctx, ['reply', key, mmText(threads, sync)], { asObject: true, yes: true });
+          await env.mm(env.ctx, ['reply', key, env.replyTo ? chatText(threads, env.replyTo.url) : mmText(threads, sync)], { asObject: true, yes: true, deep: true });
           mm = { status: 'sent', key };
         } catch (err) {
           mm = { status: err.code === 'not_found' ? 'not_found' : 'failed', key, error: err.message };
@@ -152,7 +159,7 @@ function summary(e, log) {
 // fsh resolve-all — все мои открытые MR разом. deps — швы для тестов.
 export async function cmdResolveAll(ctx, opts = {}, deps = {}) {
   const log = opts.asObject ? () => {} : makeLogger(opts.json);
-  const { dryRun, concurrency, only = [], manual, ...rest } = opts;
+  const { dryRun, concurrency, only = [], manual, replyTo = null, ...rest } = opts;
   const projectDir = expandHome(opts.projectDir || ctx.cfg?.projectDir || '');
   const probe = deps.probe ?? (() => {
     if (!projectDir || !existsSync(path.join(projectDir, '.git'))) {
@@ -182,6 +189,7 @@ export async function cmdResolveAll(ctx, opts = {}, deps = {}) {
     ctx,
     runAction: deps.runAction ?? runActionCLI,
     mm: deps.mm ?? cmdMM,
+    replyTo,
     locksRoot: deps.locksRoot,
     runsDir: opts.runsDir,
     optsFor: (spec) => ({

@@ -116,6 +116,15 @@ export const patchJob = (stateRoot, key, patch, { now } = {}) => edit(stateRoot,
 export const wakeJob = (stateRoot, key, { now = Date.now() } = {}) => edit(stateRoot, key, (cur) => (
   cur.status === 'wait' && waitsOwner(cur) ? { ...cur, next_at: now } : null), { now });
 
+// Провайдер снова доступен: ждавшие лимита берём сразу. Срок в базе другой - дело отложил человек, его не трогаем.
+export function wakeLimited(stateRoot, codes, { now = Date.now() } = {}) {
+  for (const bead of listBeads(stateRoot)) {
+    const job = jobOf(bead, now);
+    if (job?.status !== 'wait' || !codes.has(job.error?.code) || job.next_at <= now || job.next_at !== bead.metadata.job.next_at) continue;
+    edit(stateRoot, job.key, (cur) => (cur.status === 'wait' && cur.next_at === job.next_at ? { ...cur, next_at: now } : null), { now });
+  }
+}
+
 // Следующее дело полосы: самое давнее из тех, чьё время пришло. busy - то, что уже в работе.
 export function nextJob(stateRoot, lane, { now = Date.now(), busy = new Map() } = {}) {
   return autoJobs(stateRoot, { now })

@@ -50,12 +50,21 @@ export function openThreads(discussions) {
     });
 }
 
+// Решение владельца привязано к состоянию треда: новая реплика ревьюера - новый вопрос.
+export const threadMark = (t) => `${t.id}:${t.notes.length}`;
+// Владелец ответит в треде сам: агент его не трогает.
+export const SELF = 'Отвечу сам';
+const decided = (t, opts) => opts.decisions?.threads?.[threadMark(t)] ?? [];
+
+// Тред для вопроса владельцу. ask - чего не хватило агенту, если он за тред уже брался.
+const forOwner = (t, ask = null) => ({ mark: threadMark(t), where: t.file ? `${t.file}${t.line ? `:${t.line}` : ''}` : null, notes: t.notes.slice(-3), ask });
+
 export function formatThreads(threads) {
   return threads
     .map((t) => {
       const where = t.file ? `${t.file}${t.line ? `:${t.line}` : ''}` : 'общий комментарий к MR';
       const notes = t.notes.map((n) => `${n.author}: ${n.body}`).join('\n\n');
-      return `### Тред ${t.id}\nГде: ${where}\n\n${notes}`;
+      return `### Тред ${t.id}\nГде: ${where}\n\n${notes}${t.owner?.length ? `\n\nРешение автора MR, выполни его: ${t.owner.join('; ')}` : ''}`;
     })
     .join('\n\n');
 }
@@ -74,11 +83,12 @@ export function parseReplies(text, openIds) {
   const replies = [];
   for (const r of raw) {
     const id = String(r?.id ?? '');
-    const reply = String(r?.reply ?? '').trim();
+    const ask = String(r?.ask ?? '').trim();
+    const reply = ask || String(r?.reply ?? '').trim();
     if (!id || !reply) throw new CliError(`В ответах агента есть запись без id или текста: ${JSON.stringify(r)}`, 1, 'agent_failed');
     if (seen.has(id)) continue;
     seen.add(id);
-    replies.push({ id, reply, resolve: r.resolve !== false, known: openIds.includes(id) });
+    replies.push({ id, reply, resolve: r.resolve !== false, known: openIds.includes(id), ...(ask ? { ask } : {}) });
   }
   return replies;
 }
@@ -118,10 +128,12 @@ export const threadsAction = {
       makeGit(projectDir)(['fetch', 'origin', `${mr.source_branch}:refs/remotes/origin/${mr.source_branch}`]);
       const all = openThreads(await ctx.g.getDiscussions(ctx.repo, mr.iid));
       // resolve-all: треды, где я ответил последним, не трогаем — иначе дубль ответа.
-      const open = opts.onlyAwaiting ? awaitingReply(all, (await ctx.g.me())?.username) : all;
-      if (all.length > open.length) say(`↩ В MR !${mr.iid} ${all.length - open.length} тред(ов) уже с моим ответом последним — ждут ревьюера.`);
-      const human = await humanThreads(open, opts.cfg, opts.classify);
-      const threads = open.filter((t) => !human.has(t.id));
+      const mine = opts.onlyAwaiting ? awaitingReply(all, (await ctx.g.me())?.username) : all;
+      const open = mine.filter((t) => decided(t, opts).at(-1) !== SELF);
+      if (all.length > mine.length) say(`↩ В MR !${mr.iid} ${all.length - mine.length} тред(ов) уже с моим ответом последним — ждут ревьюера.`);
+      const human = await humanThreads(open.filter((t) => !decided(t, opts).length), opts.cfg, opts.classify);
+      const threads = open.filter((t) => !human.has(t.id)).map((t) => ({ ...t, owner: decided(t, opts) }));
+      const owner = open.filter((t) => human.has(t.id)).map((t) => forOwner(t));
       for (const t of open.filter((t) => human.has(t.id))) {
         say(`🙋 Тред ${t.id} (${t.file ?? 'общий'}) требует решения человека, агенту не отдаю: ${t.notes[0]?.body.slice(0, 80) ?? ''}`);
       }
@@ -131,10 +143,11 @@ export const threadsAction = {
       return {
         projectDir,
         threads,
+        owner,
         workspace: { project: projectDir, ref: mr.source_branch, baseRef: mr.target_branch, key: String(mr.iid), refs: [] },
         skip,
         reason: open.length ? 'все треды ждут решения человека' : 'нерешённых тредов нет',
-        result: { ok: true, mr: mr.iid, threads_open: open.length, human_threads: [...human], skipped: true },
+        result: { ok: true, mr: mr.iid, threads_open: open.length, human_threads: [...human], owner, skipped: true },
         meta: {
           repo: ctx.repo,
           mr: mr.iid,
@@ -214,7 +227,7 @@ export const threadsAction = {
       // поведение fsh threads по умолчанию: руками его никто двадцать минут ждать не станет.
       // Один раз на ран: доделка после судьи кросс-ревью не перезапускает.
       if (opts.crossReview && !pre.crossReview) {
-        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, signal: opts.signal, run, work: WORK(ws) });
+        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, signal: opts.signal, run, work: WORK(ws), limitsRoot: opts.limitsRoot });
       }
       // Коммиты считаем после кросс-ревью: его правки уже в ветке, и судья обязан их увидеть.
       const commitsAhead = Number(git(['rev-list', '--count', `${base}..HEAD`], dir));
@@ -227,7 +240,7 @@ export const threadsAction = {
         replies_given: replies.length,
         threads_without_reply: pre.threads.filter((t) => !replies.some((r) => r.id === t.id)).map((t) => t.id),
         unknown_threads: replies.filter((r) => !r.known).map((r) => r.id),
-        to_resolve: replies.filter((r) => r.resolve).length,
+        to_resolve: replies.filter((r) => r.resolve && !r.ask).length,
         replies,
         cross_review: pre.crossReview ?? null,
         diff: commitsAhead ? git(['diff', `${base}..HEAD`, '--', ...ACCEPTANCE_PATHSPECS], dir) : '',
@@ -240,7 +253,7 @@ export const threadsAction = {
     // Судье показываем и сами треды, и то, что агент собрался на них ответить.
     judgeExtra: ({ pre, facts }) =>
       `${formatThreads(pre.threads)}\n\n### Подготовленные ответы\n\n` +
-      facts.replies.map((r) => `- ${r.id}${r.resolve ? ' (резолв)' : ' (оставить открытым)'}: ${r.reply}`).join('\n'),
+      facts.replies.map((r) => r.ask ? `- ${r.id} (ревьюеру не уйдёт, вопрос владельцу): ${r.ask}` : `- ${r.id}${r.resolve ? ' (резолв)' : ' (оставить открытым)'}: ${r.reply}`).join('\n'),
 
     // Ветка уже в origin: перед push работает pre-push репозитория.
     gates: ({ target: mr, facts, ws, run }) => (facts.commits_ahead ? {
@@ -272,6 +285,10 @@ export const threadsAction = {
           say(`⚠ Тред ${r.id} не из списка открытых — пропускаю.`);
           continue;
         }
+        if (r.ask) {
+          say(`   🙋 ${r.id.slice(0, 8)} — решает владелец: ${r.ask}`);
+          continue;
+        }
         await g.replyDiscussion(repo, mr.iid, r.id, r.reply);
         replied.push(r.id);
         if (r.resolve) {
@@ -283,7 +300,8 @@ export const threadsAction = {
       return { replied, resolved };
     },
 
-    result({ target: mr, run, facts, verdict, published, say }) {
+    result({ target: mr, run, pre, facts, verdict, published, say }) {
+      const asked = facts.replies.filter((r) => r.ask && r.known).map((r) => forOwner(pre.threads.find((t) => t.id === r.id), r.ask));
       say(`✅ Треды MR !${mr.iid} разобраны: ${published.replied.length} ответов, ${published.resolved.length} закрыто.`);
       return {
         ok: true,
@@ -295,6 +313,8 @@ export const threadsAction = {
         cross_review: facts.cross_review,
         replied: published.replied,
         resolved: published.resolved,
+        answers: facts.replies.filter((r) => published.replied.includes(r.id)).map((r) => r.reply),
+        owner: [...(pre.owner ?? []), ...asked],
         judge: verdict
           ? { decision: verdict.decision, confidence: verdict.confidence, summary: verdict.summary, profile: verdict.meta.profile, cost: verdict.meta.cost }
           : { skipped: true },

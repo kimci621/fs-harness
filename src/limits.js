@@ -76,6 +76,10 @@ export function limitError(message, text, code, now = Date.now()) {
   return Object.assign(new CliError(message, 1, code), { transient: true, limit_until: until, retry_after: Math.ceil((until - now) / 1000) });
 }
 
+// Лимит opencode сам за часы не вернётся, решает владелец: до его ответа к провайдеру не ходим.
+const HOLD_MS = 7 * 86_400_000;
+const needsOwner = (key, text) => key === 'opencode' && isPlanLimit(text);
+
 const file = (root) => path.join(root, 'limits.json');
 
 export function readLimits(root = STATE_ROOT) {
@@ -88,14 +92,39 @@ export function readLimits(root = STATE_ROOT) {
 
 export function rememberLimit(key, { until, text }, { root = STATE_ROOT, now = Date.now() } = {}) {
   mkdirSync(root, { recursive: true });
-  const all = { ...readLimits(root), [key]: { until, text: String(text ?? '').slice(0, 300), at: now } };
+  const all = readLimits(root);
+  const had = all[key];
+  if (had?.off && had.until > now) return; // владелец уже сказал работать без него
+  const hold = needsOwner(key, text);
+  // Соседний ран упёрся в тот же лимит: вопрос владельцу остаётся прежним.
+  write(root, { ...all, [key]: { until, text: String(text ?? '').slice(0, 300), at: hold && had?.hold ? had.at : now, ...(hold ? { hold } : {}) } });
+}
+
+function write(root, all) {
   const tmp = `${file(root)}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(all, null, 2)}\n`);
   renameSync(tmp, file(root));
 }
 
+// Запомнить лимит из ошибки рана. Срок у провайдера, который ждёт владельца, берём из записи.
+export function noteLimit(key, err, text, { root, now = Date.now() } = {}) {
+  if (!root) return;
+  rememberLimit(key, { until: err.limit_until, text }, { root, now });
+  const l = activeLimit(key, { root, now });
+  if (l) Object.assign(err, { limit_until: l.until, retry_after: Math.ceil((l.until - now) / 1000) });
+}
+
+export const heldLimits = (root) => Object.entries(readLimits(root)).filter(([, l]) => l.hold);
+
+// Ответ владельца: пополнил - забываем лимит, нет - неделю работаем без этого провайдера.
+export function settleLimit(key, refilled, { root = STATE_ROOT, now = Date.now() } = {}) {
+  const { [key]: l, ...rest } = readLimits(root);
+  write(root, refilled ? rest : { ...rest, [key]: { text: l.text, at: l.at, until: now + HOLD_MS, off: true } });
+}
+
 export function activeLimit(key, { root = STATE_ROOT, now = Date.now() } = {}) {
   const l = readLimits(root)[key];
+  if (l?.hold) return { ...l, until: now + HOLD_MS };
   return l && l.until > now ? l : null;
 }
 

@@ -55,7 +55,7 @@ src/cross-review.js     мягкий шаг my-review перед пушем це
 src/beads.js            вызовы программы bd: локальная база beads в ~/.local/state/fs-harness/beads, чтение с копией на 2 с, запись с проверкой версии (--if-revision), телеметрия выключена
 src/auto-queue.js       дела автономного режима: запись beads на дело, статус записи и есть состояние (open, in_progress, deferred, blocked, closed), полосы LANES и их ширина WIDTH (mr - до пяти разом), паузы между попытками, отметка сделанного по отпечатку print, шаги, сделанные снаружи (recordStep: файл в auto-steps, потом база), перенос прежней файловой очереди (prepareQueue)
 src/auto-runner.js      разбор дел внутри watch --daemon --auto-resolve: взять (claimJob), вернуть при остановке, пометить брошенное; в полосе разом не больше WIDTH дел и не больше одного на MR; sweep раз в минуту бросает начатое, если MR влит, закрыт, дело закрыли руками или в ветку пришёл чужой коммит; лимит и ожидание не считаются попыткой, api.ask - вопрос владельцу
-src/auto-jobs.js        дело mr: resolve-all одного MR, сбой одной ошибкой для очереди
+src/auto-jobs.js        дело mr: resolve-all одного MR, вопросы владельцу по спору веток и тредам, сбой одной ошибкой для очереди
 src/auto-mr.js          дела ci (ci-fix на новый красный пайплайн) и remind (реплика молчащему ревьюеру)
 src/auto-chat.js        дела review, issue, draft: чужой MR скиллом my-mr-review, задача в Jira из треда, ответ без источников
 src/auto-task.js        отбор новых задач (auto.tasks) и дело task: приём → код → CI → сдача; дело fix - срочная правка из чата
@@ -63,10 +63,12 @@ src/auto-deploy.js      дело deploy: свободный стенд по по
 src/auto-jira.js        опрос моих задач: возврат, новый комментарий, код после сдачи
 src/auto-digest.js      работа очереди для дайджеста
 src/epics.js            fsh epic (epics.json) и дело epic: мерж одобренных MR в ветку эпика, закрытие вошедших в сборку
-src/asks.js             вопросы владельцу (asks/): файл на вопрос, кнопки в Telegram, срок и вариант по умолчанию
+src/asks.js             вопросы владельцу (asks/): файл на вопрос, кнопки в Telegram, тост, срок и вариант по умолчанию; UNTIL_ANSWER - ждать неделю и спросить снова; dropAsk - вопрос устарел
+src/toast.js            тост macOS через osascript: владельца ждут, ответ в Telegram
+src/uplog.js            журнал fsh up --auto: файл на день, 7 дней, свёртка повторов; fsh up log
 src/commands/question.js fsh question: спросить владельца и дождаться ответа
 src/gates.js            проверки владельца перед push: хуки PreToolUse и pre-push репозитория; отказ чинит сессия Claude, отметок о ревью fsh не ставит; напоминание my-review без opencode пропускается; отчёт сессии уходит в MR или владельцу
-src/limits.js           лимит провайдера: узнать по тексту, разобрать срок сброса, помнить между процессами
+src/limits.js           лимит провайдера: узнать по тексту, разобрать срок сброса, помнить между процессами; лимит плана opencode держится до ответа владельца (hold), спрашивает auto-runner
 src/skill-run.js        скилл владельца через claude -p, JSON из последней реплики
 src/alive.js            отметки процессов fsh up (alive/) и fsh up status
 src/workdays.js         рабочие дни и часы для напоминаний и сдачи
@@ -254,7 +256,7 @@ resolve target → precheck → (skip?) → context → isolate → plan? → pr
 
 `review`: `{ok, run, mr, review: '<текст находок>', judge: {...}|{skipped:true}}`; `analyze`: `{ok, run, issue, analysis: '<текст разбора>'}`; `implement`: `{ok, run, issue, branch, target, head_sha, commits_ahead, mr: {iid, web_url, draft}, judge}`; `task submit`: `{ok, key, branch, mr, title, draft_removed, jira: {from, to, transition}, posted, steps: [{step, ok, note}]}`; `jira`: `{ok, issues:[...]}` либо `{ok, issue:{...}, comments:[...]}`.
 
-`run`/`deploy`/`conflict`/`threads`/`commit`: финальный `{ok: true, ...}` с фактическим результатом (джобы, хэши, web_url); `--dry-run` — `{ok, dry_run, plan...}` без запусков. У `conflict` дополнительно `conflict_files: string[]` и `has_conflicts` — посчитанные `git merge-tree`, а не взятые из GitLab, `run` (id рана) и `judge: {decision, confidence, summary, profile, cost}` либо `{skipped: true}` при `--no-judge`. У `threads` — `threads_open`, `replied: string[]`, `resolved: string[]`, `commits_ahead` (ноль — норма: тред мог требовать только ответа).
+`run`/`deploy`/`conflict`/`threads`/`commit`: финальный `{ok: true, ...}` с фактическим результатом (джобы, хэши, web_url); `--dry-run` — `{ok, dry_run, plan...}` без запусков. У `conflict` дополнительно `conflict_files: string[]` и `has_conflicts` — посчитанные `git merge-tree`, а не взятые из GitLab, `run` (id рана) и `judge: {decision, confidence, summary, profile, cost}` либо `{skipped: true}` при `--no-judge`. У `threads` — `threads_open`, `replied: string[]`, `resolved: string[]`, `commits_ahead` (ноль — норма: тред мог требовать только ответа), `answers: string[]` - тексты ответов, `owner: [{mark, where, notes, ask}]` - треды, где решает владелец.
 
 `resolve-all`: `{ok, mrs:[{iid, branch, target, sync:{status, runId?}, threads:{status, replied?, runId?}, mm:{status}}]}`; упавший шаг дополнительно несёт `code`, `phase`, `hint` (`fsh resume|publish <runId>`).
 
@@ -342,6 +344,7 @@ Watcher (`fsh watch --daemon`) шлёт сообщение на MR с кнопк
 - `fsh mm reply <KEY> "<текст>"` отвечает в тред задачи: ищет в канале сценария `review` свой
   последний корневой пост с ключом (сообщение `mm review`) и пишет с его `root_id`. Поста нет —
   `not_found` с подсказкой `fsh mm review <KEY>`. `--dry-run` ходит в сеть только на чтение.
+- `mm reply <KEY>` и напоминания ищут пост и глубже последних 200 постов (`deep`, `/posts/search`), `iid` требует ссылку на этот MR.
 - Поиск поста задачи один: `findTaskPost` в `mm.js`, его зовут `reply` и `task submit` (дубль поста «в ревью»).
   `mm edit`/`mm delete` проверяют, что пост свой (`user_id` = `me`).
 - `fsh mm search "<слова>"` ищет посты во всех своих командах (`/teams/<id>/posts/search`), новые первыми,

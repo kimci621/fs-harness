@@ -20,8 +20,8 @@ import { runWaits } from '../waits.js';
 import { LANES, pruneJobs, putJob } from '../auto-queue.js';
 import { createRunner } from '../auto-runner.js';
 import { resolveMrJob } from '../auto-jobs.js';
-import { draftJob, issueJob, reviewJob } from '../auto-chat.js';
-import { ciJob, mrWork, remindJob } from '../auto-mr.js';
+import { draftJob, issueJob, reviewOrFix } from '../auto-chat.js';
+import { ciJob, mrWork, remindOrAsk } from '../auto-mr.js';
 import { epicJob, epicWork, isMain, readEpics } from '../epics.js';
 import { pollJira } from '../auto-jira.js';
 import { fixJob, pickTasks, taskJob } from '../auto-task.js';
@@ -226,7 +226,7 @@ export async function cmdWatchDaemon(opts = {}, deps = {}) {
     stateRoot, loadCfg, env, makeCtx, say, now, signal: ac.signal,
     log: (m) => log(`${stamp()} ${m}`),
     hasCommit: (mr, sha) => runHasCommit(mr, sha, { runsRoot: opts.runsDir ? expandHome(opts.runsDir) : undefined }),
-    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewJob, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindJob, epic: epicJob, task: taskJob, fix: fixJob, deploy: deployJob, ...deps.handlers },
+    handlers: { mr: (job, api) => resolveMrJob(job, api, resolveAll), review: reviewOrFix, issue: issueJob, draft: draftJob, ci: ciJob, remind: remindOrAsk, epic: epicJob, task: taskJob, fix: fixJob, deploy: deployJob, ...deps.handlers },
     retryButtons: (cfg, job) => (job.kind === 'mr' && (cfg.telegram?.allowed_user_ids ?? []).length
       ? fixButtons(job.iid, issueFixButton(stateRoot, { project: cfg.activeProject ?? '', repo: cfg.repo, iid: job.iid }), '🔁 Повторить')
       : undefined),

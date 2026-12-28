@@ -7,7 +7,7 @@ import { expandHome } from './config.js';
 import { CliError } from './errors.js';
 import { escapeHtml } from './tgbot.js';
 import { truncate } from './format.js';
-import { recordStep } from './auto-queue.js';
+import { putJob, recordStep } from './auto-queue.js';
 import { renderTemplate } from './prompts.js';
 import { quoteFromChat } from './actions/urgent-fix.js';
 import { reviewAction } from './actions/review.js';
@@ -89,7 +89,7 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask, log, re
   const mr = await ctx.g.getMR(ctx.repo, job.iid);
   const title = `!${job.iid} ${escapeHtml(mr.title)}`;
   if (mr.author?.username === (await ctx.g.me())?.username) {
-    return { text: `🙋 В чате просят посмотреть твой же MR ${title}. Ответь сам: ${await link(ctx, job.chat)}` };
+    return { text: `🙋 В чате просят посмотреть твой же MR ${title}. Ответь сам: ${await link(ctx, job.chat)}`, own: mr };
   }
   if (mr.state !== 'opened') {
     await sayInThread(ctx, job.chat, `MR уже ${mr.state === 'merged' ? 'влит' : 'закрыт'}, смотреть нечего.\n${mr.web_url}`);
@@ -122,6 +122,18 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask, log, re
   }
   await sayInThread(ctx, job.chat, `${findings.length ? `Посмотрел, написал в MR: ${count}.` : 'Посмотрел, замечаний нет.'}\n${mr.web_url}`);
   return { text: `👀 Ревью ${title} отправил: ${count}. Апрув за тобой: ${mr.web_url}`, result: { review: mr.web_url, sent: true } };
+}
+
+// «Оставила комментарии в MR» про мой MR: чинить и отвечать будет дело этого MR, итог придёт в тот же тред.
+export async function reviewOrFix(job, api, deps) {
+  const res = await reviewJob(job, api, deps);
+  if (res.own?.state !== 'opened') return res;
+  const { ctx, stateRoot, now } = api;
+  putJob(stateRoot, {
+    key: `mr:${ctx.repo}!${job.iid}`, kind: 'mr', lane: 'mr', project: job.project, repo: ctx.repo, iid: job.iid,
+    title: `!${job.iid} ${res.own.title}`, url: res.own.web_url, chat: job.chat, asked: true,
+  }, { now: now() });
+  return { result: { review: 'own' } };
 }
 
 // Без владельца за машиной ответ обязан назвать, откуда он взят. Блок служебный, в чат не уходит.

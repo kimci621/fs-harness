@@ -19,6 +19,8 @@ export const Verdict = z.object({
     action: z.enum(['push', 'retry_agent', 'hand_to_human', 'none']),
     hint: z.string(),
   }),
+  // Выбор, который может сделать только владелец. Нет такого - поля нет или null.
+  question: z.object({ text: z.string().min(1), options: z.array(z.string().min(1)).min(2).max(4) }).nullish(),
 });
 
 // Та же форма словами — для адаптеров без json_schema (claude CLI): им схему
@@ -29,7 +31,8 @@ export const VERDICT_SHAPE = `{
   "summary": "1-3 предложения по-русски",
   "findings": [{"severity": "blocker | warning | nit", "file": "путь", "line": 0, "body": "что не так"}],
   "checks": [{"name": "имя проверки", "pass": true, "note": "чем подтверждено"}],
-  "next": {"action": "push | retry_agent | hand_to_human | none", "hint": "что делать дальше"}
+  "next": {"action": "push | retry_agent | hand_to_human | none", "hint": "что делать дальше"},
+  "question": null или {"text": "что решить владельцу", "options": ["вариант", "вариант"]}
 }`;
 
 // Модель заворачивает JSON в ```json-забор или обкладывает текстом. Достаём объект.

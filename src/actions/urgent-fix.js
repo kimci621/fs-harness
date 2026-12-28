@@ -184,7 +184,7 @@ export const urgentFixAction = {
       }
       // Один раз на ран: доделка после судьи кросс-ревью не перезапускает — это ещё 20 минут.
       if (!pre.crossReview) {
-        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, signal, run, work: WORK(pre, ws) });
+        pre.crossReview = await crossReviewStep({ ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, signal, run, work: WORK(pre, ws), limitsRoot: opts.limitsRoot });
       }
 
       return {

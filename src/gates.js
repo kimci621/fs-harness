@@ -127,7 +127,7 @@ export async function postReport(mr, { ctx: { g, repo }, opts, report, note, say
 }
 
 // Что не пускает push. plan: { branch, fresh, commands, files } - см. gates у действий.
-export async function redGates(ws, plan, { home, signal, say = () => {}, opencodeOff = whyNoOpencode } = {}) {
+export async function redGates(ws, plan, { home, signal, say = () => {}, opencodeOff = whyNoOpencode, limitsRoot } = {}) {
   const red = (plan.files ?? []).filter((f) => !existsSync(f.path)).map((f) => `Нет файла ${f.path}. ${f.what}`);
   const hooks = plan.fresh ? bashHooks(ws.dir, home) : [];
   let off; // спрашиваем opencode один раз и только если напоминание сработало
@@ -137,7 +137,7 @@ export async function redGates(ws, plan, { home, signal, say = () => {}, opencod
       if (!why) continue;
       if (MY_REVIEW.test(hooks[i].command)) {
         if (off === undefined) {
-          off = await opencodeOff({ signal });
+          off = await opencodeOff({ signal, limitsRoot });
           if (off) say(`⚠ my-review перед push пропускаю: ${off}`);
         }
         if (off) continue;

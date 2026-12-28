@@ -5,6 +5,7 @@ import { CliError } from './errors.js';
 import { getTelegramTarget, runMessage } from './notify.js';
 import { patchRunMeta, readRun, RUNS_DIR } from './agent/journal.js';
 import { cleanTitle, statusIcon, humanize, truncate } from './format.js';
+import { showToast } from './toast.js';
 
 // Двусторонний Telegram-бот: long-polling getUpdates, inline-кнопки, allowlist.
 // Транспорт свой, notify.js не трогаем: postTelegram остаётся на исходящие уведомления.
@@ -97,7 +98,7 @@ export async function sendMessage(token, chatId, text, { fetchImpl = fetch, sign
 }
 
 // approvalSink движка: структурированный текст с вердиктом + три кнопки.
-export async function sendApprovalRequest({ cfg, run, meta, verdict, nonce, fetchImpl = fetch, say = () => {}, runsRoot } = {}) {
+export async function sendApprovalRequest({ cfg, run, meta, verdict, nonce, fetchImpl = fetch, say = () => {}, runsRoot, toast = showToast } = {}) {
   const target = getTelegramTarget(cfg);
   if (!target) throw new CliError('Telegram не настроен (telegram.chat_id и telegram.bot_token).', 1, 'config_invalid');
   const buttons = [[
@@ -122,6 +123,7 @@ export async function sendApprovalRequest({ cfg, run, meta, verdict, nonce, fetc
     verdict?.summary ? `📝 <b>Резюме:</b>\n${escapeHtml(verdict.summary)}` : '',
     firstFinding ? `⚠️ <b>Замечание:</b>\n${escapeHtml(firstFinding)}` : '',
   ].filter(Boolean).join('\n\n');
+  toast('fsh ждёт твоего решения', `${meta.action} ${targetStr}: нужен аппрув, кнопки в Telegram.`);
   const msg = await sendButtons(target.token, target.chatId, text, buttons, { fetchImpl });
   const root = runsRoot ?? RUNS_DIR;
   try {

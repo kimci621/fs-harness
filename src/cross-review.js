@@ -8,6 +8,7 @@ import { promisify, stripVTControlCharacters } from 'node:util';
 import { saveArtifact } from './agent/journal.js';
 import { gitInTurn } from './checks.js';
 import { CliError } from './errors.js';
+import { activeLimit, isPlanLimit, limitLine, limitUntil, rememberLimit } from './limits.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -102,17 +103,21 @@ export async function runCrossReview({ cwd, work, timeoutMs = CROSS_REVIEW_TIMEO
 // Панель ревьюеров скилла живёт на моделях opencode. Без них он висит до таймаута, поэтому сначала
 // короткий вопрос одной из этих моделей. Решение владельца (2026-12-23): нет ответа - ревью пропускаем.
 const PROBE = ['run', '--archived', '--agent', 'plan', '-m', 'opencode-go/deepseek-v4.1-flash#high', 'Ответь одним словом: OK'];
-export async function opencodeOff({ execImpl = execFileAsync, signal } = {}) {
+export async function opencodeOff({ execImpl = execFileAsync, signal, limitsRoot } = {}) {
+  const known = limitsRoot && activeLimit('opencode', { root: limitsRoot });
+  if (known) return `opencode на лимите: ${known.text}`;
   try {
     await execImpl('opencode', PROBE, { cwd: tmpdir(), timeout: 60_000, signal });
     return null;
   } catch (err) {
+    const said = stripVTControlCharacters(`${err.stderr ?? ''}\n${err.stdout ?? ''}`);
+    if (limitsRoot && isPlanLimit(said)) rememberLimit('opencode', { until: limitUntil(said), text: limitLine(said) }, { root: limitsRoot });
     return `opencode недоступен: ${stripVTControlCharacters(skipReason(err, 'opencode')).trim().split('\n').at(-1)}`;
   }
 }
 
-export async function reviewIfOpencode({ cwd, work, execImpl, signal } = {}) {
-  const skipped = await opencodeOff({ execImpl, signal });
+export async function reviewIfOpencode({ cwd, work, execImpl, signal, limitsRoot } = {}) {
+  const skipped = await opencodeOff({ execImpl, signal, limitsRoot });
   return skipped ? { ok: false, skipped } : runCrossReview({ cwd, work, execImpl, signal });
 }
 
@@ -154,7 +159,7 @@ export function dirtyFingerprint(git, dir) {
 // в факты, в тред и в вердикт судьи.
 // statOf — чем мерить свою работу рана. Дефолт (journal своих коммитов) верен для threads и
 // urgent-fix; conflict передаёт свой: его решение живёт внутри мерж-коммита.
-export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode, statOf, signal, run, work }) {
+export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode, statOf, signal, run, work, limitsRoot }) {
   let stat;
   try {
     stat = statOf ? statOf() : ownDiffStat(ws.git, { base: ws.base, cwd: ws.dir });
@@ -173,7 +178,7 @@ export async function crossReviewStep({ ws, cfg, say, runImpl = reviewIfOpencode
   // по списку путей: файл мог быть грязным до скилла, а скилл правит именно его — такая правка
   // обязана уехать в коммит, иначе находка ревьюера пропадает молча.
   const before = dirtyFingerprint(ws.git, ws.dir);
-  const res = await runImpl({ cwd: ws.dir, work, signal });
+  const res = await runImpl({ cwd: ws.dir, work, signal, limitsRoot });
   if (!res.ok) {
     say(`⚠ Кросс-ревью не прогнано: ${res.skipped}`);
     return { ran: false, skipped: res.skipped };

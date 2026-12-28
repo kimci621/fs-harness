@@ -202,8 +202,8 @@ async function reply(ctx, [ref, ...words], opts) {
   return { ok: true, channel: target, scenario, root_id: rootId, text, post_id: created?.id ?? null, post_url: await permalink(ctx, created?.id, target) };
 }
 
-// ponytail: свой корневой пост с ключом ищем только в последних 200 постах канала, без порога по дате;
-// ушедший глубже не найдётся — тогда листать channelPosts по page или /posts/search.
+// Свой последний корневой пост с ключом: сначала последние 200 постов канала, с deep - поиском и более старые.
+// iid - пост именно об этом MR: у задачи их бывает несколько.
 export async function findTaskPost(ctx, key, opts = {}) {
   const { id, scenario } = resolveChannel(ctx.cfg, opts.channel || 'review');
   const mm = ctx.mm();
@@ -211,8 +211,14 @@ export async function findTaskPost(ctx, key, opts = {}) {
   const me = await mm.me();
   const { order = [], posts = {} } = await mm.channelPosts(target);
   const mention = new RegExp(`\\b${key}\\b`);
-  const root = order.map((postId) => posts[postId])
-    .find((p) => p && !p.root_id && p.user_id === me.id && mention.test(p.message ?? '')) ?? null;
+  const about = opts.iid ? new RegExp(`/merge_requests/${opts.iid}(?!\\d)`) : /(?:)/;
+  const mine = (p) => p && !p.root_id && p.user_id === me.id && mention.test(p.message ?? '') && about.test(p.message ?? '');
+  let root = order.map((postId) => posts[postId]).find(mine) ?? null;
+  if (!root && opts.deep) {
+    const found = [];
+    for (const team of await mm.teams()) found.push(...Object.values((await mm.searchPosts(team.id, `"${key}"`)).posts ?? {}));
+    root = found.filter((p) => p.channel_id === target && !p.delete_at && mine(p)).sort((a, b) => b.create_at - a.create_at)[0] ?? null;
+  }
   return { target, scenario, root };
 }
 

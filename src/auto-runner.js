@@ -1,11 +1,14 @@
-import { autoJobs, claimJob, closeJob, failJob, LANES, nextJob, recordStep, releaseJobs, returnJob, subjectOf, wakeJob, WIDTH } from './auto-queue.js';
-import { askOwner, currentAsk, listAsks } from './asks.js';
+import { autoJobs, claimJob, closeJob, failJob, LANES, nextJob, recordStep, releaseJobs, returnJob, subjectOf, wakeJob, wakeLimited, WIDTH } from './auto-queue.js';
+import { askOwner, currentAsk, listAsks, sendAsk, UNTIL_ANSWER } from './asks.js';
 import { cantDo, sayInThread } from './auto-chat.js';
 import { escapeHtml } from './tgbot.js';
+import { heldLimits, settleLimit } from './limits.js';
 import { isPaused } from './pause.js';
+import { showToast, toastAsk } from './toast.js';
 import { runHasCommit } from './worktrees.js';
 
 export const LIMIT_CODES = new Set(['agent_rate_limited', 'judge_rate_limited']);
+const REFILLED = 'Пополнил, продолжай';
 export const hhmm = (ms) => new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 // Дела по MR: влит или закрыт - делать нечего. Из них в саму ветку пишут два.
@@ -16,7 +19,7 @@ const MR_OVER = { merged: 'MR уже влит', closed: 'MR закрыт' };
 // Разбор очереди автономного режима: полосы независимы, внутри полосы разом идёт не больше WIDTH дел.
 // handlers: вид дела → async (job, api) → { text?, buttons? }; исключение - сбой дела.
 // api.ask - вопрос владельцу: вернёт ответ или отложит дело до ответа.
-export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined, hasCommit = runHasCommit, retryMs = 60_000 }) {
+export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, log, signal, now = () => Date.now(), retryButtons = () => undefined, hasCommit = runHasCommit, retryMs = 60_000, toast = toastAsk, note = showToast }) {
   const lanes = new Map(LANES.map((lane) => [lane, new Map()])); // полоса → что в ней сейчас идёт
   const live = new Map(); // ключ дела → чем его остановить
   const movedOnce = new Map(); // ключ дела → чужой коммит, из-за которого его уже начинали заново
@@ -53,11 +56,12 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     }
     if (cfg.watch?.enabled === false) return void failJob(stateRoot, job, { code: 'project_off', message: 'проект выключен', postpone: true }, { now: now() });
     log(`${cfg.repo}: дело ${job.key}…`);
+    const started = now();
     const ask = (q) => askOwner(
       stateRoot,
       { title: job.title, ...q, key: `${job.key}#${q.key}`, job: job.key },
       (text, buttons) => say(cfg, text, buttons),
-      { now: now() },
+      { now: now(), toast },
     );
     const busy = (iid) => [...lanes.values()].some((running) => running.has(subjectOf({ project: job.project, iid })));
     try {
@@ -65,6 +69,8 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       // Вернулось без ошибки - сделано, даже если демон уже останавливают: повтор написал бы людям второй раз.
       await recordStep(stateRoot, job, { result: res.result ?? null }, { signal, done: true, now, log, retryMs });
       live.delete(job.key);
+      log(`${cfg.repo}: дело ${job.key} готово за ${Math.round((now() - started) / 60_000)} мин${res.result ? ` (${Object.entries(res.result).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}`);
+      if (res.toast) note('fsh: нужен ты', `${job.title || job.key}: сам не справился, подробности в Telegram.`);
       if (res.text) await say(cfg, res.text, res.buttons).catch((err) => log(`${cfg.repo}: итог дела ${job.key} не отправлен - ${err.message}`));
     } catch (err) {
       // Остановка демона - не сбой: дело возьмёт следующий запуск с теми же попытками.
@@ -84,14 +90,15 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       const { attempts, next_at, tell } = failed;
       log(`${cfg.repo}: дело ${job.key} ${err.postpone ? 'ждёт' : 'не вышло'} (${err.code ?? 'failed'}: ${String(err.message).split('\n')[0]}), снова ${hhmm(next_at)}`);
       const limitKey = `${err.code}:${hhmm(next_at)}`;
-      let text = null;
+      let text = err.note ?? null;
+      if (limited) await askLimits();
       if (limited && !toldLimits.has(limitKey)) {
         toldLimits.add(limitKey);
         text = `⏳ Лимит подписки до ${hhmm(next_at)}: ${escapeHtml(job.title || job.key)} и другие дела подождут, продолжу сам.`;
       } else if (tell) {
         text = `${err.report ?? `❌ ${escapeHtml(job.title || job.key)}: ${escapeHtml(err.message)}`}\n\n🙋 Сбой ${attempts}-й раз подряд. Следующая попытка ${hhmm(next_at)}, продолжу сам, пока не получится.`;
       }
-      if (tell && job.chat) await sayInThread(makeCtx(cfg), job.chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
+      if (tell && job.chat && job.answered !== job.chat.post) await sayInThread(makeCtx(cfg), job.chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
       if (text) await say(cfg, text, tell ? retryButtons(cfg, job) : undefined).catch((e) => log(`${cfg.repo}: сообщение о сбое не ушло - ${e.message}`));
     }
   }
@@ -116,6 +123,30 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
 
   const drop = (message, more) => Object.assign(new Error(message), { code: 'run_dropped', ...more });
 
+  // Лимит, который сам не вернётся: спрашиваем один раз на лимит и ждём, дела остальных провайдеров идут дальше.
+  let asking = false;
+  async function askLimits() {
+    if (asking) return;
+    asking = true;
+    try {
+      for (const [key, l] of heldLimits(stateRoot)) {
+        const ask = await sendAsk(stateRoot, {
+          ...UNTIL_ANSWER, key: `limit:${key}:${l.at}`, title: `Лимит ${key} кончился`, options: [REFILLED, `Работай без ${key}`],
+          text: `${l.text}\n\nДо твоего ответа ${key} не запускаю, работа идёт на Claude. «Работай без ${key}» действует неделю, потом попробую снова.`,
+        }, (text, buttons) => say(loadCfg(env, {}), text, buttons), { now: now(), toast });
+        if (ask.status !== 'answered') continue;
+        const refilled = ask.answer === REFILLED;
+        settleLimit(key, refilled, { root: stateRoot, now: now() });
+        if (refilled) wakeLimited(stateRoot, LIMIT_CODES, { now: now() });
+        log(`лимит ${key}: ${ask.answer}`);
+      }
+    } catch (err) {
+      log(`вопрос о лимите не задан - ${err.message}`);
+    } finally {
+      asking = false;
+    }
+  }
+
   // Ответ владельца есть, а дело всё ждёт: бот записал ответ, но до базы дел не достучался.
   function wakeAnswered() {
     const asks = listAsks(stateRoot).filter((a) => a.job).map((a) => currentAsk(stateRoot, a.id, { now: now() })).filter(Boolean);
@@ -130,6 +161,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
   async function sweep() {
     release();
     wakeAnswered();
+    await askLimits();
     const mrs = new Map();
     const mrOf = (job) => {
       const key = subjectOf(job);
@@ -154,6 +186,9 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       if (over && live.has(job.key)) live.get(job.key).stop(drop(over, { tell: true }));
       else if (over) {
         if (closeJob(stateRoot, job.key, over, { now: now() })) log(`${mr.repo}: дело ${job.key} закрыто - ${over}`);
+      } else if (job.status === 'wait' && job.question && job.question.sha !== mr.sha) {
+        // Владелец сам поправил ветку: прежний вопрос устарел.
+        if (wakeJob(stateRoot, job.key, { now: now() })) log(`${mr.repo}: дело ${job.key} - в ветке новый коммит, беру заново`);
       } else if (BRANCH_KINDS.has(job.kind) && live.has(job.key) && movedOnce.get(job.key) !== mr.sha
         && hasCommit({ repo: mr.repo, iid: job.iid }, mr.sha) === false) {
         movedOnce.set(job.key, mr.sha);

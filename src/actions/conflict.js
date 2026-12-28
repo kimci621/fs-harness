@@ -91,6 +91,9 @@ const redChecks = (facts) => (Array.isArray(facts.checks) ? facts.checks.filter(
 // Границы работы рана: остальное в живой ветке ревью не чинит.
 const WORK = 'решение конфликтов с целевой веткой MR и починка того, что сломалось от этого мержа';
 
+// Что владелец уже решил по спорам этих веток: уходит и агенту, и судье.
+export const choicesText = (choices = []) => choices.map((c) => `- ${c.question} Решение: ${c.answer}`).join('\n');
+
 export const conflictAction = {
   name: 'conflict',
   kind: 'action',
@@ -233,15 +236,17 @@ export const conflictAction = {
         behind: pre.behind ?? 0,
         worktree: ws.dir,
         deps_available: ws.deps.available,
+        choices: choicesText(opts.decisions?.choices),
       };
     },
 
-    goal: ({ target: mr, pre }) => pre.sync
+    goal: ({ target: mr, pre, opts }) => (pre.sync
       ? `Обновить ветку ${mr.source_branch} MR !${mr.iid} «${mr.title}» от ${mr.target_branch}: конфликтов нет, ветка отстаёт на ${pre.behind} коммитов. ` +
         'Нужен обычный merge target в ветку без посторонних правок.'
       : `Решить конфликт слияния в MR !${mr.iid} «${mr.title}»: ветка ${mr.source_branch} сливается с ${mr.target_branch}. ` +
       `Конфликтующие файлы (${pre.conflictFiles.length}): ${pre.conflictFiles.join(', ')}. ` +
-      'Функциональность обеих сторон должна остаться рабочей, приоритет веток равный.',
+      'Функциональность обеих сторон должна остаться рабочей, приоритет веток равный.')
+      + (opts?.decisions?.choices?.length ? `\nВладелец уже решил, где ветки спорят:\n${choicesText(opts.decisions.choices)}\nПоведение и тесты, приведённые к этому решению, - часть задачи.` : ''),
 
     // Механические факты после агента. Ни одного «по словам агента».
     async verify({ ws, pre, run, opts, say, signal }) {
@@ -264,7 +269,7 @@ export const conflictAction = {
       // решения — её порог не пропускает, и это правильно: своего кода в ней нет.
       if (opts.crossReview && !pre.crossReview) {
         pre.crossReview = await crossReviewStep({
-          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, statOf: () => diffStat(scope.diff), signal: opts.signal, run, work: WORK,
+          ws, cfg: opts.cfg, say, runImpl: opts.runCrossReview, statOf: () => diffStat(scope.diff), signal: opts.signal, run, work: WORK, limitsRoot: opts.limitsRoot,
         });
         // Скилл мог дописать коммит — дифф решения и список файлов снимаем заново.
         scope = resolutionScope(git, dir, base, pre.conflictFiles);

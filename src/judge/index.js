@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Verdict, VERDICT_SHAPE, extractJson } from './schema.js';
 import { createProvider } from './providers/index.js';
 import { CliError } from '../errors.js';
-import { assertNoLimit, limitKey, rememberLimit } from '../limits.js';
+import { assertNoLimit, limitKey, noteLimit } from '../limits.js';
 
 const RUBRIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts', 'judge');
 
@@ -49,7 +49,7 @@ export async function judge({ role, payload, cfg, signal, onDelta, limitsRoot, p
       return await askOnce({ role, name, profile, rubric, payload, signal, onDelta, makeProvider, cfg });
     } catch (err) {
       if (err.code === 'judge_rate_limited') {
-        if (limitsRoot && !err.known) rememberLimit(key, { until: err.limit_until, text: err.message }, { root: limitsRoot });
+        if (!err.known) noteLimit(key, err, err.message, { root: limitsRoot });
         if (!soonest || err.limit_until < soonest.limit_until) soonest = err;
       }
       lastErr = err;
@@ -140,6 +140,7 @@ export function formatVerdict(v) {
   for (const c of v.checks) {
     lines.push(`   ${c.pass ? '✓' : '✗'} ${c.name}${c.note ? ` — ${c.note}` : ''}`);
   }
+  if (v.question) lines.push(`   ❓ ${v.question.text} Варианты: ${v.question.options.join(' / ')}`);
   if (v.next?.hint) lines.push(`   → ${v.next.action}: ${v.next.hint}`);
   return lines.join('\n');
 }

@@ -52,6 +52,7 @@ import { CliError } from './errors.js';
 import { runSingle } from './locks.js';
 import { cmdUp, cmdUpStatus } from './commands/up.js';
 import { mark } from './alive.js';
+import { readUpLog, upLog } from './uplog.js';
 import { prepareQueue } from './auto-queue.js';
 import { STATE_ROOT } from './pause.js';
 import { getTelegramTarget, postTelegram } from './notify.js';
@@ -88,6 +89,18 @@ export function createCtx({ g, cfg, notify }) {
       clientId: readSecret('google-client-id'), clientSecret: readSecret('google-client-secret'), refreshToken: readSecret('google'),
     }),
   };
+}
+
+// Демоны fsh up --auto пишут события ещё и в журнал. Падение процесса - тоже событие.
+const auto = () => process.env.FS_HARNESS_AUTO === '1';
+async function daemon(name, fn) {
+  const log = auto() ? upLog(name, console.log) : undefined;
+  try {
+    return await runSingle(name, () => fn(log));
+  } catch (err) {
+    if (auto()) upLog(name, () => {})(`упал: ${err.message}`);
+    throw err;
+  }
 }
 
 export const COMMANDS = [
@@ -381,7 +394,7 @@ export const COMMANDS = [
     usage: 'mm [login <логин>|whoami|channels [строка]|post <сценарий|канал|@ник> "<текст>"|review [KEY]|reply <KEY|permalink> "<текст>"|thread <permalink> [--last N] [--since <дата>]|search "<слова>"|react <permalink> <эмодзи>|edit <permalink> "<текст>"|delete <permalink>]',
     description: 'Сообщения в Mattermost от своего имени: вход по паролю, проверка сессии, поиск канала, отправка в канал или в личку (@ник) с permalink поста в ответе (--wait сразу ставит fsh wait на ответ), сценарий «задача уехала в ревью», ответ в тред задачи, чтение треда по ссылке (хвост --last, свежее --since), поиск постов по словам во всех своих каналах, реакция на пост, правка и удаление своего поста',
     example: 'fsh mm review FD-7655 --dry-run',
-    run: (ctx, args, opts) => cmdMM(ctx, args, opts),
+    run: (ctx, args, opts) => cmdMM(ctx, args, { deep: true, ...opts }),
     // MCP-инструмента намеренно нет: запись в общий чат не должна уходить мимо человека,
     // а вызовы из MCP идут с yes: true.
   },
@@ -442,7 +455,7 @@ export const COMMANDS = [
     run: (ctx, args, opts) => (args[0] === 'install'
       ? cmdWatchInstall(ctx, opts)
       : opts.daemon
-        ? runSingle('watch', () => cmdWatchDaemon(opts, { beat: () => mark('watch') }))
+        ? daemon('watch', (log) => cmdWatchDaemon(opts, { beat: () => mark('watch'), log }))
         : withProject(ctx, () => cmdWatch(ctx, { json: opts.json }))),
   },
   {
@@ -572,19 +585,25 @@ export const COMMANDS = [
     description: 'Telegram-бот (long-polling): /mrs /watch /status /run и кнопки Approve/Revise/Reject. Запускать вручную или из юнита, как watch --daemon',
     example: 'fsh bot',
     // Демон ходит по конфигу сам; MCP-инструмента нет — бот и есть поверхность человека.
-    run: (ctx, args, opts) => runSingle('bot', () => cmdBot(opts, { beat: () => mark('bot') })),
+    run: (ctx, args, opts) => daemon('bot', (log) => cmdBot(opts, { beat: () => mark('bot'), log })),
   },
   {
     name: 'up',
-    usage: 'up [install|status] [--auto] [--dry-run]',
-    description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; на старте fsk sync в репозиториях из skillSync.repos; Ctrl+C гасит всё. install печатает юнит автозапуска для up --auto, status говорит, жив ли каждый процесс и что в очереди',
+    usage: 'up [install|status|log [дней]] [--auto] [--dry-run]',
+    description: 'Бот, демон watch и qa-bot на переднем плане одной командой; токен Telegram из ~/.tg_fs_harness_bot; раз в час fast-forward главных веток репозиториев из branchSync.repos; на старте fsk sync в репозиториях из skillSync.repos; Ctrl+C гасит всё. install печатает юнит автозапуска для up --auto, status говорит, жив ли каждый процесс и что в очереди, log - события up --auto за сегодня или последние N дней (хранятся 7)',
     example: 'fsh up',
     run: (ctx, args, opts) => {
       if (args[0] === 'install') return cmdWatchInstall(ctx, opts, 'up');
       if (args[0] === 'status') return cmdUpStatus(opts);
+      if (args[0] === 'log' && args.length <= 2) {
+        const days = Number(args[1] ?? 1);
+        if (!Number.isInteger(days) || days < 1) throw new CliError('Использование: fsh up log [сколько последних дней показать].', 1, 'usage');
+        return console.log(readUpLog({ days }) || 'Событий нет.');
+      }
       // Опечатка в подкоманде не должна поднимать второй комплект демонов.
-      if (args.length) throw new CliError(`Неизвестные аргументы up: ${args.join(' ')}. Есть install и status.`, 1, 'usage');
+      if (args.length) throw new CliError(`Неизвестные аргументы up: ${args.join(' ')}. Есть install, status и log.`, 1, 'usage');
       return cmdUp(opts, {
+        ...(opts.auto && !opts.dryRun ? { log: upLog('up', console.error) } : {}),
         beat: (extra) => mark('up', extra),
         prepare: () => prepareQueue(STATE_ROOT),
         branchRepos: ctx.cfg.branchSync.repos,
@@ -611,7 +630,7 @@ export const COMMANDS = [
     usage: 'qa-bot',
     description: 'Бот тестировщика в личке Mattermost: контекст задачи Jira, ответы по коду и флагам (агент только читает), тег при багах, деплой на dev',
     example: 'fsh qa-bot',
-    run: (ctx, args, opts) => runSingle('qa-bot', () => cmdQaBot(opts, { beat: () => mark('qa-bot') })),
+    run: (ctx, args, opts) => daemon('qa-bot', (log) => cmdQaBot(opts, { beat: () => mark('qa-bot'), log })),
   },
   {
     name: 'mentions',
@@ -624,7 +643,8 @@ export const COMMANDS = [
     // runFix — мост до действия urgent-fix: без него каждая срочная правка кончалась бы
     // ошибкой и ответом «не смог». Запись urgent-fix в COMMANDS есть ради resume/retry
     // и кнопок бота, руками её не зовут (нужен пост из чата).
-    run: (ctx, args, opts) => runSingle('mentions', () => cmdMentions(ctx, args, opts, {
+    run: (ctx, args, opts) => daemon('mentions', (log) => cmdMentions(ctx, args, opts, {
+      log,
       auto: process.env.FS_HARNESS_AUTO === '1',
       beat: () => mark('mentions'),
       notify: async (text) => {

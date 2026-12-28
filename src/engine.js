@@ -25,7 +25,7 @@ import { dropRunTmp, runTmp, TMP_RULE, unlinkRunTmp } from './tmp.js';
 import { getTelegramTarget, postTelegram, runMessage } from './notify.js';
 import { approvalNonce, sendApprovalRequest } from './tgbot.js';
 import { CliError } from './errors.js';
-import { assertNoLimit, isLimitText, isPlanLimit, limitError, limitKey, limitLine, limitUntil, rememberLimit } from './limits.js';
+import { assertNoLimit, isLimitText, isPlanLimit, limitError, limitKey, limitLine, limitUntil, noteLimit } from './limits.js';
 
 export { ISOLATION_MODES };
 export const JUDGE_GATES = ['pre-push', 'advisory', 'none'];
@@ -195,7 +195,7 @@ export async function spawnSession(x, text, { resume = false, agentName, session
     const combined = [...errOut, ...out, limitResult ? resultText : '', isPlanLimit(lastActivity) ? lastActivity : ''].join('\n');
     if (isLimitText(combined)) {
       const err = limitError(`Агент ${agent.name} упёрся в лимит провайдера: ${limitLine(combined)}.${where}`, combined, 'agent_rate_limited');
-      if (x.opts?.limitsRoot) rememberLimit(limitKey(x.opts.cfg, agent.name), { until: err.limit_until, text: limitLine(combined) }, { root: x.opts.limitsRoot });
+      noteLimit(limitKey(x.opts?.cfg, agent.name), err, limitLine(combined), { root: x.opts?.limitsRoot });
       err.keepWorktree = true;
       throw err;
     }
@@ -598,7 +598,7 @@ export function runAction(spec, ctx, input, opts = {}) {
     const plan = opts.gates ? a.gates?.(x) : null;
     for (let round = 1; plan; round++) {
       x.phase('gates', 'start');
-      const red = await redGates(ws, plan, { home: opts.home, signal: ac.signal, say: x.say });
+      const red = await redGates(ws, plan, { home: opts.home, signal: ac.signal, say: x.say, limitsRoot: opts.limitsRoot });
       if (plan.report) red.push(...redReport(runDir, plan.report, x.facts.head_sha));
       if (!red.length) {
         dropGitHooks(ws);
@@ -638,11 +638,11 @@ export function runAction(spec, ctx, input, opts = {}) {
       verdict = await gate(x);
     }
     if (a.judge.gate === 'pre-push' && verdict && !isApproved(verdict) && !interactiveGate()) {
-      throw new CliError(
+      throw Object.assign(new CliError(
         `${formatVerdict(verdict)}\n\nPush не сделан. Worktree сохранён: ${ws.dir}\nВердикт: ${runDir.dir}/verdict.json`,
         1,
         'judge_rejected',
-      );
+      ), { question: verdict.question ?? null });
     }
     return verdict;
   }
