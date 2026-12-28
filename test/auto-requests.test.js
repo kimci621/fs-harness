@@ -68,7 +68,8 @@ test('просьба о ревью: дело на каждый MR, ссылка 
   assert.equal((await none.run(intent())).action, 'review-unclear');
   assert.match(none.calls.posted[0][0], /кинь ссылку/);
 
-  const alien = mention({ message: 'глянь https://gl.example/x/y/-/merge_requests/1' });
+  // День внутри отпуска: после него об этом узнаёт владелец, а не чат.
+  const alien = mention({ message: 'глянь https://gl.example/x/y/-/merge_requests/1' }, { now: () => new Date(2026, 11, 26, 12).getTime() });
   await alien.run(intent());
   assert.deepEqual(alien.calls.put, []);
   assert.match(alien.calls.posted[0][0], /x\/y!1/);

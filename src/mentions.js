@@ -307,11 +307,14 @@ export async function handleMention(post, intent, deps) {
       return { action: 'review-unclear', replied: true };
     }
     const alien = jobs.filter((j) => !j.project);
-    if (alien.length) await reply(`${alien.map((j) => `${j.repo}!${j.iid}`).join(', ')}: этого репозитория у меня нет, без меня не посмотрю. Вернусь и гляну.`);
+    const names = alien.map((j) => `${j.repo}!${j.iid}`).join(', ');
+    const mine = alien.length > 0 && vacationOver(cfg, now());
+    if (alien.length && !mine) await reply(`${names}: этого репозитория у меня нет, без меня не посмотрю. Вернусь и гляну.`);
     for (const { project, iid } of jobs.filter((j) => j.project)) {
       putWork({ key: `review:${project}!${iid}`, kind: 'review', lane: 'long', project, iid, title: `Ревью !${iid}`, chat: chatRef(post) });
     }
     await seen();
+    if (mine) return { action: 'review', replied: false, owner: `Просят посмотреть ${names}, а этого репозитория у меня нет.` };
     return { action: 'review', replied: alien.length > 0 };
   }
 

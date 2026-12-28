@@ -152,6 +152,17 @@ test('отпуск кончился: «вернусь и сделаю» не п�
   assert.deepEqual([posted, put], [[], []]);
 });
 
+test('отпуск кончился: чужой репозиторий - владельцу, свой MR из той же просьбы - в очередь', async () => {
+  const [posted, put] = [[], []];
+  const message = 'глянь https://gl.example/x/y/-/merge_requests/1 и !7';
+  const res = await handleMention(post('a', 'emil', 1, { message }), sanitizeIntent({ kind: 'review' }), {
+    cfg, me: ME, stateRoot: '/нет', now: () => at(28), putWork: (j) => put.push(j.key),
+    mm: { post: async (_, t) => { posted.push(t); }, react: async () => {} },
+  });
+  assert.deepEqual([posted, put], [[], ['review:front!7']]);
+  assert.match(res.owner, /x\/y!1/);
+});
+
 test('последний день отпуска - ещё отпуск', async () => {
   const { mm, told } = await listen([post('a', 'vasya', 200)], { now: () => at(27, 23), classify: async () => sanitizeIntent({ kind: 'task' }) });
   assert.match(mm.calls.posted[0][0], /отпуске до 27\.12/);
