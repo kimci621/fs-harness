@@ -10,7 +10,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "HOME=$(mktemp -d) PATH=\"$PWD/test/bin:$PATH\" node --test \"test/*.test.js\"",
+    "test": "T=$(mktemp -d) && trap 'rm -rf \"$T\"' EXIT && mkdir \"$T/home\" \"$T/tmp\" && HOME=\"$T/home\" TMPDIR=\"$T/tmp\" PATH=\"$PWD/test/bin:$PATH\" node --test \"test/*.test.js\"",
     "test:bd": "HOME=$(mktemp -d) node --test test/beads.test.js"
   },
   "dependencies": {
