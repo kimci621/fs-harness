@@ -138,7 +138,8 @@ export function toMeetings(events, now) {
       title: e.summary?.trim() || 'Без названия',
       at: Date.parse(e.start.dateTime),
       end: Date.parse(e.end.dateTime),
-      url: e.htmlLink,
+      // Тот же сайт, что у самого календаря: иначе открытая вкладка не найдётся.
+      url: e.htmlLink.replace('https://www.google.com/calendar/', 'https://calendar.google.com/calendar/'),
       call: e.hangoutLink ?? e.conferenceData?.entryPoints?.find((p) => p.entryPointType === 'video')?.uri
         ?? VIDEO_URL.exec(plain(`${e.location ?? ''} ${e.description ?? ''}`))?.[0] ?? null,
     }))

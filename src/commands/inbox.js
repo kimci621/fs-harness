@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { showOpenTab } from '../chrome.js';
 import { googleLogin } from '../google.js';
 import { dismiss, loadSource, markRead, SOURCES } from '../inbox.js';
 import { STATE_ROOT } from '../pause.js';
@@ -18,13 +19,16 @@ export function openInChrome(cfg, url, { run = execFile } = {}) {
     (err) => (err ? reject(new CliError(`Chrome не открылся: ${err.message}`, 1, 'api_failed')) : resolve())));
 }
 
-export async function cmdInbox(ctx, args, opts = {}, { root = STATE_ROOT, open = openInChrome } = {}) {
+// Открытый сайт показываем в его вкладке, новую заводим, только когда его нет.
+const openSite = async (cfg, url, page) => { if (!await showOpenTab(cfg, url, { page })) await openInChrome(cfg, url); };
+
+export async function cmdInbox(ctx, args, opts = {}, { root = STATE_ROOT, open = openSite } = {}) {
   const [sub, ...rest] = args;
   let result;
   if (sub === 'open') {
     const url = SOURCES.includes(rest[0]) ? ctx.cfg.inbox?.links?.[rest[0]] : rest[0];
     if (!url) throw new CliError(`Не знаю, что открыть. ${USAGE}. Ссылки источников лежат в inbox.links.`, 1, 'usage');
-    await open(ctx.cfg, url);
+    await open(ctx.cfg, url, SOURCES.includes(rest[0]));
     result = { ok: true, opened: url };
   } else if (sub === 'read') {
     if (!['gmail', 'jira'].includes(rest[0])) throw new CliError(`Прочитанным отмечаются gmail и jira. ${USAGE}`, 1, 'usage');

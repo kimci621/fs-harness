@@ -519,7 +519,7 @@ mr proj: https://gitlab.example.com/ns/proj/-/merge_requests/2833
 fsh inbox                     # все источники: mattermost, jira, gmail, calendar, usage
 fsh inbox jira gmail --json   # выбранные, для скриптов и плагина Pi
 fsh inbox read gmail -y       # отметить прочитанным показанный список (gmail или jira)
-fsh inbox open jira           # открыть в рабочем профиле Chrome
+fsh inbox open jira           # показать открытую вкладку или открыть в рабочем профиле Chrome
 fsh google login              # один раз: доступ к почте и календарю
 ```
 
@@ -535,6 +535,7 @@ fsh google login              # один раз: доступ к почте и �
 ```json
 "inbox": {
   "chromeProfile": "Profile 2",
+  "email": "вы@example.com",
   "links": { "mattermost": "https://…", "jira": "https://…", "gmail": "https://…", "calendar": "https://…" }
 }
 ```
