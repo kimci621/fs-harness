@@ -1,8 +1,9 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { ciFixAction } from './actions/ci-fix.js';
 import { cmdMM, findTaskPost } from './commands/mm.js';
 import { expandHome } from './config.js';
 import { CliError } from './errors.js';
-import { recordStep } from './auto-queue.js';
 import { UNTIL_ANSWER } from './asks.js';
 import { keyFromBranch } from './jira.js';
 import { runActionCLI } from './engine.js';
@@ -62,20 +63,27 @@ export async function remindJob(job, { ctx, now }, { find = findTaskPost, mm = c
 
 const CLOSE = 'Закрыть MR';
 
+// Что владелец велел не трогать. Свой файл, а не поле дела: дело живёт месяц, а «больше не напоминать» - навсегда.
+const mutedFile = (root) => path.join(root, 'remind-muted.json');
+const muted = (root) => (existsSync(mutedFile(root)) ? JSON.parse(readFileSync(mutedFile(root), 'utf8')) : []);
+
 // Поста о сдаче нет: скорее всего, его удалили вместе с задачей. Закрывает MR только кнопка владельца.
 export async function remindOrAsk(job, api, deps) {
-  if (job.muted) return { result: { remind: 'muted' } };
+  const { ctx, ask, stateRoot } = api;
+  const id = `${ctx.repo}!${job.iid}`;
+  if (muted(stateRoot).includes(id)) return { result: { remind: 'muted' } };
   const res = await remindJob(job, api, deps);
   if (res.result.remind !== 'no_thread') return res;
-  const { ctx, ask, stateRoot, signal, now, log, retryMs } = api;
   const { answer } = await ask({
-    ...UNTIL_ANSWER, key: 'no-post', options: [CLOSE, 'Оставить и больше не напоминать'],
+    // Срок напоминания в ключе: MR открыли снова - прежнее «закрыть» не действует.
+    ...UNTIL_ANSWER, key: `no-post:${job.print}`, options: [CLOSE, 'Оставить и больше не напоминать'],
     text: `MR ждёт ревью, а твоего поста о нём в канале ревью нет. Если его удалили, MR можно закрыть.\n${job.url}`,
   });
   if (answer === CLOSE) {
     await ctx.g.updateMR(ctx.repo, job.iid, { state_event: 'close' });
     return { text: `🗑 Закрыл ${escapeHtml(job.title)}: ${job.url}`, result: { remind: 'closed' } };
   }
-  await recordStep(stateRoot, job, { muted: true }, { signal, now, log, retryMs });
+  writeFileSync(`${mutedFile(stateRoot)}.tmp`, JSON.stringify([...muted(stateRoot), id]));
+  renameSync(`${mutedFile(stateRoot)}.tmp`, mutedFile(stateRoot));
   return { result: { remind: 'muted' } };
 }

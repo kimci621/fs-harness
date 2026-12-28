@@ -1,9 +1,11 @@
 import { cmdResolveAll } from './commands/resolve-all.js';
-import { formatResolveAllTelegram } from './tgbot.js';
+import { escapeHtml, formatResolveAllTelegram } from './tgbot.js';
 import { SELF } from './actions/threads.js';
 import { dropAsk, UNTIL_ANSWER } from './asks.js';
+import { sayInThread } from './auto-chat.js';
 import { recordStep } from './auto-queue.js';
 import { CliError } from './errors.js';
+import { truncate } from './format.js';
 
 // Сбой разбора MR одной ошибкой: по коду и сроку очередь решает, когда пробовать снова.
 export function resolveFailure(res, iid) {
@@ -17,18 +19,20 @@ export function resolveFailure(res, iid) {
   err.retry_after = Math.max(0, ...bad.map((s) => s.retry_after ?? 0));
   // MR держит другой процесс - это не наш сбой, просто ждём.
   err.postpone = bad.length > 0 && bad.every((s) => s.status === 'locked');
-  err.question = bad.find((s) => s.question)?.question ?? null;
+  err.question = e.sync?.question ?? null;
   err.report = formatResolveAllTelegram(res, iid);
   return err;
 }
 
+// Чего не хватило агенту - первым: длинная переписка обрезается, вопрос нет.
 const threadText = (t, url) => [
-  t.notes.map((n) => `${n.author}: ${n.body}`).join('\n\n'), t.ask && `Агенту не хватает: ${t.ask}`, [t.where, url].filter(Boolean).join('\n'),
+  t.ask, [t.where, url].filter(Boolean).join('\n'), truncate(t.notes.map((n) => `${n.author}: ${n.body}`).join('\n\n'), 1500),
   'Можно ответить своим текстом: передам агенту, он поправит или ответит ревьюеру.',
 ].filter(Boolean).join('\n\n');
 
-// Вопрос по каждому треду, который агент не решил. Ответы складываем к решениям, без ответа - дело ждёт.
+// Вопрос по каждому треду, который агент не решил. Ответы складываем к решениям, без ответа - тред ждёт дальше.
 async function askThreads(threads, decisions, ask, url) {
+  decisions.asked = [];
   let fresh = false;
   let waiting = null;
   for (const t of threads) {
@@ -42,17 +46,24 @@ async function askThreads(threads, decisions, ask, url) {
       fresh = true;
     } catch (err) {
       if (err.code !== 'waiting_owner') throw err;
+      decisions.asked.push(t);
       waiting = err;
     }
   }
   return { fresh, waiting };
 }
 
+// Итог в тред, где просили разобрать комментарии: что ответил по каждому, вместе с причинами отказа.
+const chatText = (answers, left, url) => [
+  `Разобрал комментарии в MR: ${url}`, ...answers.map((a) => `- ${truncate(a.replace(/\s+/g, ' '), 300)}`),
+  left ? `Осталось тредов: ${left}, отвечу в них отдельно.` : null,
+].filter(Boolean).join('\n');
+
 // Конфликт, отставание и треды одного моего MR. Где решает только владелец - спрашиваем сразу и ждём ответа.
 export async function resolveMrJob(job, api, resolveAll = cmdResolveAll) {
   const { ctx, signal, stateRoot, ask, now, log, retryMs } = api;
   const save = (patch) => recordStep(stateRoot, job, patch, { signal, now, log, retryMs });
-  const decisions = { choices: [...(job.decisions?.choices ?? [])], threads: { ...job.decisions?.threads } };
+  const decisions = { choices: [...(job.decisions?.choices ?? [])], threads: { ...job.decisions?.threads }, asked: job.decisions?.asked ?? [] };
   if (job.question) {
     const { id, sha, text, options } = job.question;
     const key = `choice:${id}`;
@@ -62,39 +73,56 @@ export async function resolveMrJob(job, api, resolveAll = cmdResolveAll) {
     } else dropAsk(stateRoot, `${job.key}#${key}`);
     await save({ question: null, decisions });
   }
-  // В чате просили разобрать комментарии: итог уходит туда же, один раз.
-  const chat = job.chat && job.answered !== job.chat.post ? job.chat : null;
-  let told = Boolean(chat) && job.told === chat.post;
-  let mmError = null;
+  // Ответы по тредам забираем до работы: иначе агент начал бы без них.
+  if ((await askThreads(decisions.asked, decisions, ask, job.url)).fresh) await save({ decisions });
+  // В чате просили разобрать комментарии: каждому просившему один ответ в его тред.
+  let answered = job.answered ?? [];
+  let chats = (job.chats ?? []).filter((c) => !answered.includes(c.post));
+  let chatError = null;
   for (;;) {
     const res = await resolveAll(ctx, {
-      only: [job.iid], yes: true, asObject: true, signal, crossReview: true, gates: true, limitsRoot: stateRoot, decisions,
-      ...(chat ? { replyTo: { post: chat.root, url: job.url } } : {}),
+      only: [job.iid], yes: true, asObject: true, signal, crossReview: true, gates: true, limitsRoot: stateRoot, decisions, quiet: chats.length > 0,
     });
     const entry = (res?.mrs ?? []).find((m) => m.iid === job.iid);
-    if (chat && entry?.mm?.status === 'sent' && !told) {
-      told = true;
-      await save({ told: chat.post });
+    const owner = entry?.threads?.owner ?? [];
+    if (chats.length && entry?.threads?.replied?.length) {
+      const text = chatText(entry.threads.answers ?? [], owner.length, job.url);
+      for (const chat of [...new Map(chats.map((c) => [c.root, c])).values()]) {
+        try {
+          await sayInThread(ctx, chat, text);
+          const same = chats.filter((c) => c.root === chat.root).map((c) => c.post);
+          answered = [...answered, ...same];
+          chats = chats.filter((c) => c.root !== chat.root);
+          await save({ answered });
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          chatError = err.message;
+        }
+      }
     }
-    if (entry?.mm?.status === 'failed') mmError = entry.mm.error;
     const failed = resolveFailure(res, job.iid);
     if (failed?.question) {
-      const { sha } = await ctx.g.getMR(ctx.repo, job.iid);
-      const question = { ...failed.question, sha, id: `${String(sha).slice(0, 8)}-${decisions.choices.length}`, text: `${failed.question.text}\n\n${job.url}` };
+      const { text, options, sha } = failed.question;
+      const question = { sha, options, id: `${String(sha).slice(0, 8)}-${decisions.choices.length}`, text: `${text}\n\n${job.url}` };
       await save({ question });
-      await ask({ ...UNTIL_ANSWER, key: `choice:${question.id}`, text: question.text, options: question.options });
+      await ask({ ...UNTIL_ANSWER, key: `choice:${question.id}`, text: question.text, options });
     }
     if (failed) throw failed;
-    const report = formatResolveAllTelegram(res, job.iid);
-    const { fresh, waiting } = await askThreads(entry?.threads?.owner ?? [], decisions, ask, job.url);
-    if (fresh) {
-      await save({ decisions });
-      continue;
+    // Тред закрыли или в нём новая реплика: прежний вопрос больше не нужен.
+    for (const t of decisions.asked) {
+      if (!owner.some((o) => o.mark === t.mark)) dropAsk(stateRoot, `${job.key}#thread:${t.mark}:${decisions.threads[t.mark]?.length ?? 0}`);
     }
-    if (waiting) throw Object.assign(waiting, { note: ['done'].includes(entry.threads.status) ? report : null });
-    if (chat) await save({ answered: chat.post });
+    const { fresh, waiting } = await askThreads(owner, decisions, ask, job.url);
+    if (fresh || waiting) await save({ decisions });
+    if (fresh) continue;
+    const report = formatResolveAllTelegram(res, job.iid);
+    if (waiting) throw Object.assign(waiting, { note: entry.threads.status === 'done' ? report : null });
+    let missed = '';
+    if (chats.length) {
+      await save({ answered: [...answered, ...chats.map((c) => c.post)] });
+      missed = `\n🙋 В чате писали про комментарии к этому MR, а ответа туда я не отправил: ${chatError ? escapeHtml(chatError) : 'отвечать в тредах мне было нечего'}. Посмотри сам.`;
+    }
     // Работы не нашлось, и человек её не ждал (дело положила сверка) - молчим.
-    const missed = chat && !told ? `\n🙋 В чате писали про комментарии к этому MR, а ответа туда я не отправил: ${mmError ?? 'открытых тредов не нашёл'}. Посмотри сам.` : '';
     return { text: entry || job.asked ? `${report}${missed}` : null, result: { mr: entry ? 'done' : 'idle' } };
   }
 }

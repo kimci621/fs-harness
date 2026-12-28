@@ -7,7 +7,9 @@ import { expandHome } from './config.js';
 import { CliError } from './errors.js';
 import { escapeHtml } from './tgbot.js';
 import { truncate } from './format.js';
-import { putJob, recordStep } from './auto-queue.js';
+import { findJob, putJob, recordStep } from './auto-queue.js';
+import { isMain } from './epics.js';
+import { activeLimit } from './limits.js';
 import { renderTemplate } from './prompts.js';
 import { quoteFromChat } from './actions/urgent-fix.js';
 import { reviewAction } from './actions/review.js';
@@ -60,6 +62,7 @@ async function prepareReview(job, { cfg, ctx, signal, stateRoot, projectDir, dir
     await skill({
       prompt: [
         `/my-mr-review !${job.iid} --no-post`, '',
+        ...(activeLimit('opencode', { root: stateRoot }) ? ['Ревьюер только claude: у opencode кончился лимит, его не запускай.'] : []),
         `Папка прогона: ${dir}. Положи туда findings.json (список, пустой - если находок нет) и summary.md.`,
         'Человека рядом нет: вопросов не задавай, подтверждений не жди, ничего никуда не публикуй. Дождись всех ревьюеров.',
       ].join('\n'),
@@ -127,11 +130,16 @@ export async function reviewJob(job, { cfg, ctx, signal, stateRoot, ask, log, re
 // «Оставила комментарии в MR» про мой MR: чинить и отвечать будет дело этого MR, итог придёт в тот же тред.
 export async function reviewOrFix(job, api, deps) {
   const res = await reviewJob(job, api, deps);
-  if (res.own?.state !== 'opened') return res;
-  const { ctx, stateRoot, now } = api;
+  const { cfg, ctx, stateRoot, now } = api;
+  // MR из главной ветки ведёт человек: в главные ветки режим не пишет.
+  if (res.own?.state !== 'opened' || isMain(res.own.source_branch ?? '', cfg.targetBranch)) return res;
+  const key = `mr:${ctx.repo}!${job.iid}`;
+  const had = findJob(stateRoot, key, { now: now() });
   putJob(stateRoot, {
-    key: `mr:${ctx.repo}!${job.iid}`, kind: 'mr', lane: 'mr', project: job.project, repo: ctx.repo, iid: job.iid,
-    title: `!${job.iid} ${res.own.title}`, url: res.own.web_url, chat: job.chat, asked: true,
+    key, kind: 'mr', lane: 'mr', project: job.project, repo: ctx.repo, iid: job.iid,
+    title: `!${job.iid} ${res.own.title}`, url: res.own.web_url, asked: true,
+    // Просить могли в двух тредах: ответ нужен в каждом.
+    chat: job.chat, chats: [...(had?.chats ?? []).filter((c) => !had.answered?.includes(c.post)), job.chat],
   }, { now: now() });
   return { result: { review: 'own' } };
 }

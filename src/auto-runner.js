@@ -98,7 +98,7 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
       } else if (tell) {
         text = `${err.report ?? `❌ ${escapeHtml(job.title || job.key)}: ${escapeHtml(err.message)}`}\n\n🙋 Сбой ${attempts}-й раз подряд. Следующая попытка ${hhmm(next_at)}, продолжу сам, пока не получится.`;
       }
-      if (tell && job.chat && job.answered !== job.chat.post) await sayInThread(makeCtx(cfg), job.chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
+      if (tell && job.chat && !job.answered?.includes(job.chat.post)) await sayInThread(makeCtx(cfg), job.chat, cantDo(cfg)).catch((e) => log(`${cfg.repo}: ответ в тред не ушёл - ${e.message}`));
       if (text) await say(cfg, text, tell ? retryButtons(cfg, job) : undefined).catch((e) => log(`${cfg.repo}: сообщение о сбое не ушло - ${e.message}`));
     }
   }
@@ -130,14 +130,17 @@ export function createRunner({ stateRoot, handlers, loadCfg, env, makeCtx, say, 
     asking = true;
     try {
       for (const [key, l] of heldLimits(stateRoot)) {
+        const without = `Работай без ${key}`;
         const ask = await sendAsk(stateRoot, {
-          ...UNTIL_ANSWER, key: `limit:${key}:${l.at}`, title: `Лимит ${key} кончился`, options: [REFILLED, `Работай без ${key}`],
-          text: `${l.text}\n\nДо твоего ответа ${key} не запускаю, работа идёт на Claude. «Работай без ${key}» действует неделю, потом попробую снова.`,
+          ...UNTIL_ANSWER, key: `limit:${key}:${l.at}`, title: `Лимит ${key} кончился`, options: [REFILLED, without],
+          text: `${l.text}\n\nДо твоего ответа ${key} не запускаю, работа идёт на Claude. «${without}» действует неделю, потом попробую снова.`,
         }, (text, buttons) => say(loadCfg(env, {}), text, buttons), { now: now(), toast });
         if (ask.status !== 'answered') continue;
-        const refilled = ask.answer === REFILLED;
-        settleLimit(key, refilled, { root: stateRoot, now: now() });
+        // Свой текст - тоже «пробуй»: не пополнил, так лимит вернётся и вопрос придёт заново.
+        const refilled = ask.answer !== without;
+        // Сначала будим: оборвётся между ними - через минуту повторим.
         if (refilled) wakeLimited(stateRoot, LIMIT_CODES, { now: now() });
+        settleLimit(key, refilled, { root: stateRoot, now: now() });
         log(`лимит ${key}: ${ask.answer}`);
       }
     } catch (err) {

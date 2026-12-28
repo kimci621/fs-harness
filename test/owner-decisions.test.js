@@ -137,7 +137,7 @@ test('кросс-ревью: на лимите opencode не зовём, а но
   assert.equal(calls, 1);
 }));
 
-const QUESTION = { text: 'Показывать ошибку промокода?', options: ['Нет, как в dev', 'Да, как в ветке'] };
+const QUESTION = { text: 'Показывать ошибку промокода?', options: ['Нет, как в dev', 'Да, как в ветке'], sha: 'aaaaaaaa1' };
 const disputed = { sync: { status: 'failed', code: 'judge_rejected', error: 'спор', question: QUESTION }, threads: { status: 'blocked' } };
 
 test('спор веток: вопрос после первой попытки, без ответа не повторяем, решение уходит в следующий ран', tmp(async (root) => {
@@ -206,7 +206,7 @@ test('треды: по каждому спорному свой вопрос, о
   assert.equal(b.toasts.length, 2);
   b.answer('Сделай иначе', b.open().find((a) => a.key.includes('t1')));
   await b.go(1000);
-  assert.deepEqual(seen.at(-1), ['t1:1']);
+  assert.deepEqual(seen[1], ['t1:1'], 'решение известно агенту с первого же захода');
   assert.equal(b.job().status, 'wait');
 }));
 
@@ -234,6 +234,11 @@ test('треды: решение владельца снимает вопрос,
     assert.deepEqual([told.threads[0].owner, told.owner], [['Поправь'], []]);
     const self = await run([note()], [SELF]);
     assert.deepEqual([self.skip, self.result.owner], [true, []]);
+    const kept = await threadsAction.action.precheck({
+      ctx: { repo: 'r', g: { getDiscussions: async () => [{ id: 't1', notes: [note()] }] } }, target: { iid: 7, source_branch: 'main', target_branch: 'main' }, say: () => {},
+      opts: { projectDir: repo, decisions: { threads: {}, asked: [{ mark: 't1:1', ask: 'Какой срок?' }] }, classify: async () => ({ t1: { choice: 'reply' } }) },
+    });
+    assert.deepEqual([kept.skip, kept.result.owner[0].ask], [true, 'Какой срок?'], 'вопрос ещё у владельца');
     const again = await run([note(), note({ body: 'а теперь?' })], [SELF]);
     assert.deepEqual(again.result.owner.map((t) => t.mark), ['t1:2']);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -251,46 +256,112 @@ test('треды: вопрос агента владельцу ревьюеру 
   assert.deepEqual([res.answers, res.owner.map((t) => [t.mark, t.ask])], [['так задумано'], [['b:1', 'Какой срок показать?']]]);
 });
 
-test('«оставила комментарии» по моему MR: чинит дело этого MR, ответ один и в тот же тред', tmp(async (root) => {
+const mine = (over = {}) => ({ iid: 7, title: 'Кнопка', state: 'opened', web_url: 'https://gl/7', source_branch: 'feature/FD-7', author: { username: 'me' }, sha: 's', ...over });
+const threadBench = (root, state, posts) => bench(root, {
+  review: reviewOrFix,
+  mr: (j, api) => resolveMrJob(j, api, (ctx, o) => cmdResolveAll(ctx, o, {
+    probe: () => ({ conflicts: 0, behind: 0 }), locksRoot: path.join(root, 'locks'), mm: async (_, args) => { posts.push(['задача', args[2]]); },
+    runAction: async () => ({ ok: true, run: 'r', resolved: [], commits_ahead: 0, ...state.run(o) }),
+  })),
+}, {
+  g: {
+    me: async () => ({ username: 'me' }), getMR: async () => mine(state.mr), listOpenMRs: async () => [{ iid: 7, source_branch: 'feature/FD-7', target_branch: 'dev' }],
+    listMRPipelines: async () => [], getApprovals: async () => ({}), getDiscussions: async () => [{ id: 'd', notes: [note()] }],
+  },
+  mm: {
+    teams: async () => [{ id: 't', name: 'team' }], channel: async () => ({ team_id: 't' }),
+    post: async (c, text, o) => { if (state.down) throw new Error('чат лежит'); posts.push([o.rootId, text]); return { id: 'n' }; },
+  },
+});
+const asks = (post, root) => ({ key: 'review:front!7', kind: 'review', lane: 'long', project: 'front', iid: 7, title: 'Ревью !7', chat: { channel: 'c', root, post, text: 'оставила комментарии' } });
+
+test('«оставила комментарии» по моему MR: чинит дело этого MR, каждому просившему один ответ', tmp(async (root) => {
   const posts = [];
-  const mm = { teams: async () => [{ id: 't', name: 'team' }], channel: async () => ({ team_id: 't' }), getPost: async (id) => ({ id, channel_id: 'c', root_id: '' }), post: async (c, text, o) => { posts.push([c, text, o.rootId]); return { id: 'n' }; } };
-  const me = { username: 'me' };
-  const root26 = 'r'.repeat(26);
-  let owner = [ownerThread];
-  const g = {
-    me: async () => me, getMR: async () => ({ iid: 7, title: 'Кнопка', state: 'opened', web_url: 'https://gl/7', author: me, sha: 's' }),
-    listOpenMRs: async () => [{ iid: 7, source_branch: 'feature/FD-7', target_branch: 'dev' }], listMRPipelines: async () => [], getApprovals: async () => ({}),
-    getDiscussions: async () => [{ id: 'd', notes: [note()] }],
-  };
-  const runAction = async () => ({ ok: true, run: 'r', replied: ['d'], resolved: ['d'], answers: ['Не меняю: так в макете'], owner });
-  const b = bench(root, {
-    review: reviewOrFix,
-    mr: (j, api) => resolveMrJob(j, api, (ctx, o) => cmdResolveAll(ctx, o, { probe: () => ({ conflicts: 0, behind: 0 }), runAction, locksRoot: path.join(root, 'locks') })),
-  }, { g, mm });
-  const chat = { channel: 'c', root: root26, post: 'p1', text: 'оставила комментарии' };
-  putJob(root, { key: 'review:front!7', kind: 'review', lane: 'long', project: 'front', iid: 7, title: 'Ревью !7', chat }, { now: b.clock });
+  const state = { run: () => ({ replied: ['d'], answers: ['Не меняю: так в макете'], owner: [ownerThread] }) };
+  const b = threadBench(root, state, posts);
+  putJob(root, asks('p1', 'r1'), { now: b.clock });
   await b.go();
-  assert.equal(b.job('review:front!7').status, 'done');
-  assert.equal(b.said.length, 0, 'раньше просил ответить самому');
+  // Обе просьбы попадают в одно дело MR.
+  await reviewOrFix({ ...asks('p2', 'r2'), rev: 1 }, { cfg: {}, stateRoot: root, now: () => b.clock, ctx: { repo: 'team/front', cfg: { mattermost: { baseUrl: 'x' } }, mm: () => ({}), g: { getMR: async () => mine(), me: async () => ({ username: 'me' }) } } });
   await b.go(1000);
-  assert.deepEqual(posts, [['c', 'Разобрал комментарии в MR, треды закрыл: https://gl/7\n- Не меняю: так в макете', root26]]);
-  owner = [];
-  b.answer(2);
-  await b.go(1000);
-  assert.equal(b.job().status, 'done');
-  assert.equal(b.job().answered, 'p1');
-  // Следующая работа по MR старую просьбу не вспоминает.
+  const text = 'Разобрал комментарии в MR: https://gl/7\n- Не меняю: так в макете\nОсталось тредов: 1, отвечу в них отдельно.';
+  assert.deepEqual(posts, [['r1', text], ['r2', text]]);
+  // Дальнейшая работа по MR в старые треды не пишет.
   posts.length = 0;
   putJob(root, { ...job, print: 'n' }, { now: b.clock });
+  await b.go(3 * DAY);
+  state.run = () => ({ replied: ['d'], answers: ['Сделал'], owner: [] });
+  b.answer(0);
   await b.go(1000);
-  assert.notEqual(posts[0]?.[2], root26);
+  assert.equal(b.job().status, 'done');
+  assert.ok(posts.length && posts.every(([to]) => to === 'задача'), JSON.stringify(posts));
 }));
 
-test('«оставила комментарии», а открытых тредов нет: говорим владельцу, а не молчим', tmp(async (root) => {
-  const b = bench(root, { mr: (j, api) => resolveMrJob(j, api, async () => ({ ok: true, mrs: [] })) });
-  putJob(root, { ...job, chat: { channel: 'c', root: 'r', post: 'p', text: '' } }, { now: b.clock });
+test('«оставила комментарии»: чат лежит или отвечать нечего - владелец узнаёт', tmp(async (root) => {
+  const posts = [];
+  const state = { down: true, run: () => ({ replied: ['d'], answers: ['Сделал'] }) };
+  const b = threadBench(root, state, posts);
+  putJob(root, asks('p1', 'r1'), { now: b.clock });
   await b.go();
-  assert.match(b.said[0].text, /открытых тредов не нашёл/);
+  await b.go(1000);
+  assert.match(b.said.at(-1).text, /чат лежит/);
+  state.run = () => ({ skipped: true });
+  putJob(root, asks('p2', 'r2'), { now: b.clock });
+  await b.go(1000);
+  await b.go(1000);
+  assert.match(b.said.at(-1).text, /отвечать в тредах мне было нечего/);
+}));
+
+test('«оставила комментарии» по MR из главной ветки: сам не берусь', tmp(async (root) => {
+  const b = threadBench(root, { mr: { source_branch: 'master' }, run: () => assert.fail('в master не пишем') }, []);
+  putJob(root, asks('p1', 'r1'), { now: b.clock });
+  await b.go();
+  assert.equal(b.job(), null);
+  assert.match(b.said[0].text, /Ответь сам/);
+}));
+
+test('«Отвечу сам»: агент этот тред не получает ни до ответа, ни после', tmp(async (root) => {
+  const seen = [];
+  const b = bench(root, { mr: (j, api) => resolveMrJob(j, api, async (_, o) => {
+    seen.push([o.decisions.asked.map((t) => t.mark), o.decisions.threads['t1:1'] ?? null]);
+    return mrRes({ threads: { status: 'skipped', owner: o.decisions.threads['t1:1'] ? [] : [ownerThread] } });
+  }) });
+  putJob(root, job, { now: b.clock });
+  await b.go();
+  putJob(root, { ...job, print: 'событие' }, { now: b.clock });
+  await b.go(1000);
+  b.answer(2);
+  await b.go(1000);
+  assert.deepEqual(seen, [[[], null], [['t1:1'], null], [[], [SELF]]]);
+  assert.equal(b.job().status, 'done');
+}));
+
+test('обычный 429 от соседнего рана не снимает вопрос о лимите; свой текст - «пробуй»', tmp(async (root) => {
+  const b = bench(root, {});
+  rememberLimit('opencode', { until: b.clock, text: GO }, { root, now: b.clock });
+  rememberLimit('opencode', { until: b.clock + 5, text: '429 Too Many Requests' }, { root, now: b.clock });
+  await b.go(DAY);
+  assert.ok(activeLimit('opencode', { root, now: b.clock }));
+  b.answer('Пополнил');
+  await b.go(1000);
+  assert.equal(activeLimit('opencode', { root, now: b.clock }), null);
+}));
+
+test('«Пополнил» не будит дело, отложенное руками', tmp(async (root) => {
+  const { execFileSync } = await import('node:child_process');
+  const { beadId, forgetBeads } = await import('../src/beads.js');
+  const err = () => Object.assign(new Error('x'), { code: 'agent_rate_limited', postpone: true, retry_after: 3600 });
+  const b = bench(root, { mr: async () => { throw err(); } });
+  putJob(root, job, { now: b.clock });
+  await b.go();
+  const far = Date.UTC(2100, 0, 1);
+  execFileSync('bd', ['-C', path.join(root, 'beads'), 'update', beadId(KEY), '--status', 'deferred', '--defer', new Date(far).toISOString(), '--json'], { env: { ...process.env, DO_NOT_TRACK: '1' } });
+  forgetBeads();
+  rememberLimit('opencode', { until: b.clock, text: GO }, { root, now: b.clock });
+  await b.go(1000);
+  b.answer(0);
+  await b.go(1000);
+  assert.equal(b.job().next_at, far);
 }));
 
 const review = 'a'.repeat(26);
@@ -329,6 +400,10 @@ test('поста о сдаче нет: MR закрывает только кно
   b.answer(0);
   await b.go(1000);
   assert.deepEqual(closed, [['team/front', 7, { state_event: 'close' }]]);
+  // MR открыли снова: прежний ответ его не закрывает.
+  putJob(root, { ...remindJob, print: `${new Date(2026, 11, 15).getTime()}:1` }, { now: b.clock });
+  await b.go(1000);
+  assert.deepEqual([closed.length, b.open().length], [1, 1]);
 }));
 
 test('поста о сдаче нет, владелец оставил MR: больше не напоминаем и не спрашиваем', tmp(async (root) => {
@@ -341,4 +416,8 @@ test('поста о сдаче нет, владелец оставил MR: бо�
   putJob(root, { ...remindJob, print: 'следующий', turn: 2 }, { now: b.clock, fresh: false });
   await b.go(1000);
   assert.deepEqual([closed.length, listAsks(root).length, b.job(remindJob.key).status], [0, 1, 'done']);
+  b.clock += 35 * DAY; // запись дела уже истекла, а просьба «не напоминать» - нет
+  putJob(root, { ...remindJob, print: 'через месяц' }, { now: b.clock, fresh: false });
+  await b.go(0);
+  assert.equal(listAsks(root).length, 1);
 }));

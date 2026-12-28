@@ -54,6 +54,8 @@ export function openThreads(discussions) {
 export const threadMark = (t) => `${t.id}:${t.notes.length}`;
 // Владелец ответит в треде сам: агент его не трогает.
 export const SELF = 'Отвечу сам';
+// Вопрос уже у владельца: до ответа тред не трогаем.
+const asked = (t, opts) => opts.decisions?.asked?.find((a) => a.mark === threadMark(t));
 const decided = (t, opts) => opts.decisions?.threads?.[threadMark(t)] ?? [];
 
 // Тред для вопроса владельцу. ask - чего не хватило агенту, если он за тред уже брался.
@@ -131,9 +133,10 @@ export const threadsAction = {
       const mine = opts.onlyAwaiting ? awaitingReply(all, (await ctx.g.me())?.username) : all;
       const open = mine.filter((t) => decided(t, opts).at(-1) !== SELF);
       if (all.length > mine.length) say(`↩ В MR !${mr.iid} ${all.length - mine.length} тред(ов) уже с моим ответом последним — ждут ревьюера.`);
-      const human = await humanThreads(open.filter((t) => !decided(t, opts).length), opts.cfg, opts.classify);
+      const human = await humanThreads(open.filter((t) => !decided(t, opts).length && !asked(t, opts)), opts.cfg, opts.classify);
+      for (const t of open) if (asked(t, opts)) human.add(t.id);
       const threads = open.filter((t) => !human.has(t.id)).map((t) => ({ ...t, owner: decided(t, opts) }));
-      const owner = open.filter((t) => human.has(t.id)).map((t) => forOwner(t));
+      const owner = open.filter((t) => human.has(t.id)).map((t) => asked(t, opts) ?? forOwner(t));
       for (const t of open.filter((t) => human.has(t.id))) {
         say(`🙋 Тред ${t.id} (${t.file ?? 'общий'}) требует решения человека, агенту не отдаю: ${t.notes[0]?.body.slice(0, 80) ?? ''}`);
       }
@@ -301,7 +304,7 @@ export const threadsAction = {
     },
 
     result({ target: mr, run, pre, facts, verdict, published, say }) {
-      const asked = facts.replies.filter((r) => r.ask && r.known).map((r) => forOwner(pre.threads.find((t) => t.id === r.id), r.ask));
+      const more = facts.replies.filter((r) => r.ask && r.known).map((r) => forOwner(pre.threads.find((t) => t.id === r.id), r.ask));
       say(`✅ Треды MR !${mr.iid} разобраны: ${published.replied.length} ответов, ${published.resolved.length} закрыто.`);
       return {
         ok: true,
@@ -314,7 +317,7 @@ export const threadsAction = {
         replied: published.replied,
         resolved: published.resolved,
         answers: facts.replies.filter((r) => published.replied.includes(r.id)).map((r) => r.reply),
-        owner: [...(pre.owner ?? []), ...asked],
+        owner: [...(pre.owner ?? []), ...more],
         judge: verdict
           ? { decision: verdict.decision, confidence: verdict.confidence, summary: verdict.summary, profile: verdict.meta.profile, cost: verdict.meta.cost }
           : { skipped: true },

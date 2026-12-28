@@ -94,8 +94,9 @@ export function rememberLimit(key, { until, text }, { root = STATE_ROOT, now = D
   mkdirSync(root, { recursive: true });
   const all = readLimits(root);
   const had = all[key];
-  if (had?.off && had.until > now) return; // владелец уже сказал работать без него
   const hold = needsOwner(key, text);
+  // Владелец сказал работать без него, либо он ещё думает, а сосед поймал обычный 429: запись не трогаем.
+  if ((had?.off && had.until > now) || (had?.hold && !hold)) return;
   // Соседний ран упёрся в тот же лимит: вопрос владельцу остаётся прежним.
   write(root, { ...all, [key]: { until, text: String(text ?? '').slice(0, 300), at: hold && had?.hold ? had.at : now, ...(hold ? { hold } : {}) } });
 }

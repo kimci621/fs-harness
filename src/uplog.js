@@ -17,7 +17,9 @@ const oldest = (now, days) => { const d = new Date(now); d.setDate(d.getDate() -
 // Пустой опрос - не событие.
 const NOISE = /MR с событиями \d+, отправлено 0$/;
 // Токен бота попадает в текст сетевых ошибок вместе с адресом.
-const SECRET = /\d{6,}:[\w-]{30,}/g;
+const SECRET = /\d{6,}:[\w-]{30,}|glpat-[\w-]+|(?<=Bearer )\S+/g;
+// Начало и итог дела нужны каждый раз: по ним видно, сколько раз за него брались.
+const STEP = /(^| )дело \S+(…$| (готово|ждёт|не вышло|остановлено) )/;
 
 const files = (root) => {
   try {
@@ -69,8 +71,7 @@ export function upLog(name, print, { root = STATE_ROOT, now = Date.now, onExit =
     const at = now();
     flush(at, false);
     const s = seen.get(text);
-    // Начало и итог дела нужны каждый раз: по ним видно, сколько раз за него брались.
-    if (s && !/ дело /.test(` ${text}`)) {
+    if (s && !STEP.test(text)) {
       s.times += 1;
       return;
     }

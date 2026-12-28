@@ -642,7 +642,7 @@ export function runAction(spec, ctx, input, opts = {}) {
         `${formatVerdict(verdict)}\n\nPush не сделан. Worktree сохранён: ${ws.dir}\nВердикт: ${runDir.dir}/verdict.json`,
         1,
         'judge_rejected',
-      ), { question: verdict.question ?? null });
+      ), { question: verdict.question ? { ...verdict.question, sha: ws.baseSha } : null });
     }
     return verdict;
   }

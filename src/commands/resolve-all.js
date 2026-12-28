@@ -14,7 +14,6 @@ import { makeGit } from '../workspace.js';
 import { makeLogger, finish } from '../output.js';
 import { confirm } from '../ui.js';
 import { CliError } from '../errors.js';
-import { truncate } from '../format.js';
 
 // Конфликт и отставание считаем локально, как conflict: поле GitLab при "unchecked" врёт.
 export function gitProbe(projectDir) {
@@ -82,11 +81,6 @@ export function mmText(threads, sync = null) {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
-// Реплика в тред, где попросили посмотреть комментарии: что ответил по каждому, вместе с причинами отказа.
-export const chatText = (threads, url) => [
-  `Разобрал комментарии в MR, треды закрыл: ${url}`, ...(threads.answers ?? []).map((a) => `- ${truncate(a.replace(/\s+/g, ' '), 300)}`),
-].join('\n');
-
 async function runStep(env, spec, iid, extra) {
   try {
     const res = await env.runAction(spec, env.ctx, [String(iid)], { ...env.optsFor(spec), ...extra });
@@ -124,13 +118,12 @@ export async function processMR(c, env) {
 
     let mm = { status: 'not_needed' };
     // Синхронизация от target — не новость для чата: реплика только за работу с тредами.
-    if (threads.status === 'done' && (threads.replied.length || threads.commits_ahead)) {
-      // Просили в чате - отвечаем туда, где просили.
-      const key = env.replyTo?.post ?? keyFromBranch(c.branch);
+    if (!env.quiet && threads.status === 'done' && (threads.replied.length || threads.commits_ahead)) {
+      const key = keyFromBranch(c.branch);
       if (!key) mm = { status: 'no_key' };
       else {
         try {
-          await env.mm(env.ctx, ['reply', key, env.replyTo ? chatText(threads, env.replyTo.url) : mmText(threads, sync)], { asObject: true, yes: true, deep: true });
+          await env.mm(env.ctx, ['reply', key, mmText(threads, sync)], { asObject: true, yes: true, deep: true });
           mm = { status: 'sent', key };
         } catch (err) {
           mm = { status: err.code === 'not_found' ? 'not_found' : 'failed', key, error: err.message };
@@ -159,7 +152,7 @@ function summary(e, log) {
 // fsh resolve-all — все мои открытые MR разом. deps — швы для тестов.
 export async function cmdResolveAll(ctx, opts = {}, deps = {}) {
   const log = opts.asObject ? () => {} : makeLogger(opts.json);
-  const { dryRun, concurrency, only = [], manual, replyTo = null, ...rest } = opts;
+  const { dryRun, concurrency, only = [], manual, quiet = false, ...rest } = opts;
   const projectDir = expandHome(opts.projectDir || ctx.cfg?.projectDir || '');
   const probe = deps.probe ?? (() => {
     if (!projectDir || !existsSync(path.join(projectDir, '.git'))) {
@@ -189,7 +182,7 @@ export async function cmdResolveAll(ctx, opts = {}, deps = {}) {
     ctx,
     runAction: deps.runAction ?? runActionCLI,
     mm: deps.mm ?? cmdMM,
-    replyTo,
+    quiet,
     locksRoot: deps.locksRoot,
     runsDir: opts.runsDir,
     optsFor: (spec) => ({
