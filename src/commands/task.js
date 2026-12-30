@@ -28,6 +28,18 @@ const dirOf = (ctx, opts) => {
   return dir;
 };
 
+// Замечания ревью, которые подтвердились, но остались вне MR: сколько их и у скольких названа причина.
+export function unexplainedFindings(description) {
+  const text = String(description ?? '');
+  const out = Number(text.match(/вынесено за рамки MR:\s*(\d+)/i)?.[1] ?? 0);
+  const head = text.match(/^(#{1,6})[ \t]*Не исправлено[ \t]*:?[ \t]*$/mi);
+  const tail = head ? text.slice(head.index + head[0].length) : '';
+  // Раздел идёт до заголовка своего уровня или выше: подзаголовки остаются внутри.
+  const section = head ? tail.split(new RegExp(`^#{1,${head[1].length}}\\s`, 'm'))[0] : '';
+  const told = section.split('\n').filter((l) => /^[-*]\s+\S.*\s[-–—]\s+\S/.test(l)).length;
+  return told < out ? { out, told } : null;
+}
+
 export async function cmdTask(ctx, args, opts = {}) {
   const [sub, ...rest] = args;
   const result =
@@ -190,15 +202,17 @@ async function submit(ctx, [maybeKey], opts) {
 
   // Всё, чего не хватает, — до первой записи и одним списком: чинить по одному пункту за прогон дольше.
   const missingBlocks = (flow.mrBlocks ?? []).filter((b) => !String(mr.description ?? '').includes(b));
+  const unexplained = unexplainedFindings(mr.description);
   // Поля, которые заполню собой сам, нехваткой не считаются: их и требует валидатор перехода.
   const selfFill = t ? await withMulti(j, key, emptySelfFields(flow.selfFields, before)) : [];
   const own = new Set(selfFill.map((f) => f.name));
   const missing = t
     ? [...new Set([...missingRequired(t, before), ...missingNamed(flow.requiredFields, before)])].filter((n) => !own.has(n))
     : [];
-  if (missingBlocks.length || missing.length) {
+  if (missingBlocks.length || unexplained || missing.length) {
     const lines = [
       ...(missingBlocks.length ? [`В описании MR !${mr.iid} нет блоков: ${missingBlocks.join(', ')}. Допиши описание по шаблону проекта.`] : []),
+      ...(unexplained ? [`В MR !${mr.iid} подтверждено, но не исправлено замечаний: ${unexplained.out}, причин названо: ${unexplained.told}. Исправь или допиши раздел «## Не исправлено», на каждое строка «- замечание - причина».`] : []),
       ...(missing.length ? [`Перед переходом "${t.name}" заполни поля: ${missing.join(', ')}.`, ...missing.map((n) => `   fsh jira field ${key} "${n}" <значение> -y`)] : []),
     ];
     throw new CliError(`${lines.join('\n')}\n   Потом повтори fsh task submit ${key}.`, 1, missing.length ? 'jira_fields_missing' : 'mr_description_incomplete');

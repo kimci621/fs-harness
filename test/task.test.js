@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { cmdTask, branchFor, keyFromBranch, isProtected } from '../src/commands/task.js';
+import { cmdTask, branchFor, keyFromBranch, isProtected, unexplainedFindings } from '../src/commands/task.js';
 
 let root;
 let project;
@@ -332,6 +332,29 @@ test('task submit: пустой блок описания и поле — оди
   await assert.rejects(
     () => cmdTask(ctx, ['submit', 'FD-1'], { asObject: true, yes: true }),
     (e) => /Было \/ Стало/.test(e.message) && /Контент/.test(e.message) && !/Ответственный/.test(e.message),
+  );
+});
+
+test('task submit: неисправленное замечание ревью без причины не пускает в ревью', async () => {
+  const total = 'Всего разных замечаний: 9. Исправлено до MR: 5, подтвердилось, но вынесено за рамки MR: 2, не подтвердилось при перепроверке: 2.';
+  const told = (lines) => `${total}\n\n## Не исправлено\n\n${lines.join('\n')}\n\n## Аналитика\n- событие - клик\n`;
+  assert.deepEqual(unexplainedFindings(total), { out: 2, told: 0 });
+  assert.deepEqual(unexplainedFindings(told(['- тост при сбое - ждём решения автора', '- без причины'])), { out: 2, told: 1 });
+  assert.equal(unexplainedFindings(told(['- тост при сбое - ждём решения автора', '- копия стилей - была до MR, FIT-1'])), null);
+  assert.equal(unexplainedFindings(total.replace('MR: 2', 'MR: 0')), null);
+  assert.equal(unexplainedFindings(undefined), null);
+  assert.equal(unexplainedFindings(told(['### Средние', '- тост - ждём автора', '### Мелкие', '- копия стилей — была до MR'])), null, 'подзаголовки остаются в разделе');
+  assert.deepEqual(unexplainedFindings(told(['- тост - ждём автора', '  - подробность - ещё текст'])), { out: 2, told: 1 }, 'вложенный пункт - не отдельное замечание');
+
+  const ctx = ctxWith({ mrs: [{ iid: 7, title: 'FD-1: Починить', description: total, web_url: 'https://gl/mr/7' }] });
+  ctx.jira = () => ({
+    transitions: async () => ({ transitions: [{ id: '22', name: 'В ревью', to: { name: 'Ревью' } }] }),
+    issue: async () => ({ key: 'FD-1', names: {}, fields: { status: { name: 'В работе' } } }),
+    transition: async () => { throw new Error('переход не должен случиться'); },
+  });
+  await assert.rejects(
+    () => cmdTask(ctx, ['submit', 'FD-1'], { asObject: true, yes: true }),
+    (e) => e.code === 'mr_description_incomplete' && /не исправлено замечаний: 2, причин названо: 0/.test(e.message),
   );
 });
 
