@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { cmdUp } from '../src/commands/up.js';
+import { behindMaster, cmdUp } from '../src/commands/up.js';
+import { execFileSync } from 'node:child_process';
 import { cmdWatchDaemon } from '../src/commands/watch.js';
 
 const upWith = (opts, mm = false) => {
@@ -26,6 +27,36 @@ test('up --auto поднимает mentions и передаёт watch флаг -
 
 test('up --auto: qa-bot по-прежнему только при токене', () => {
   assert.deepEqual(upWith({ auto: true }, true), ['bot', 'watch --daemon --auto-resolve', 'mentions --daemon', 'qa-bot']);
+});
+
+test('up --auto из отставшей папки не стартует, обычный up стартует', () => {
+  const spawned = [];
+  const deps = {
+    env: { FS_HARNESS_TELEGRAM: 't' }, readSecretImpl: () => null, onSignal: () => {}, log: () => {}, behind: () => 4,
+    spawn: () => { spawned.push(1); return Object.assign(new EventEmitter(), { pid: 1, exitCode: null, signalCode: null, kill() {} }); },
+  };
+  for (const dryRun of [false, true]) assert.throws(() => cmdUp({ auto: true, dryRun }, deps), (e) => e.code === 'fsh_outdated' && /на 4 коммитов/.test(e.message));
+  assert.equal(spawned.length, 0);
+  cmdUp({}, deps);
+  assert.equal(spawned.length, 2);
+});
+
+test('behindMaster считает коммиты origin/master, которых нет в папке', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fsh-behind-'));
+  try {
+    assert.equal(behindMaster(dir), 0, 'не git-копия');
+    const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'a');
+    const old = git('rev-parse', 'HEAD');
+    git('commit', '-q', '--allow-empty', '-m', 'b');
+    git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+    assert.equal(behindMaster(dir), 0);
+    git('reset', '-q', '--hard', old);
+    assert.equal(behindMaster(dir), 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('без --auto список процессов прежний', () => {

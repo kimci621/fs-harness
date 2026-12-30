@@ -4,7 +4,8 @@
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { CliError } from '../errors.js';
 import { readSecret, envNames } from '../secrets.js';
 import { syncMainBranches } from '../branch-sync.js';
@@ -82,6 +83,13 @@ function autoSecrets(readSecretImpl, env, log) {
   return out;
 }
 
+// Папка, из которой запущен fsh, и на сколько коммитов она отстала от origin/master. Не git-копия - 0.
+export const SELF_DIR = fileURLToPath(new URL('../..', import.meta.url));
+export function behindMaster(dir = SELF_DIR) {
+  if (!existsSync(path.join(dir, '.git'))) return 0;
+  return Number(execFileSync('git', ['-C', dir, 'rev-list', '--count', 'HEAD..origin/master'], { encoding: 'utf8' }));
+}
+
 // Код выхода 1, если режим не запущен или процесс замолчал: команду можно звать из скрипта.
 export function cmdUpStatus({ json } = {}, deps = {}) {
   const res = upStatus(deps);
@@ -115,7 +123,14 @@ export function cmdUp(opts = {}, deps = {}) {
     beat = () => {},
     // База дел автономного режима: детям она нужна уже готовой.
     prepare = () => ({ moved: 0 }),
+    // Отставание своего кода от master: автономный режим на старом коде повторяет уже починенные ошибки.
+    behind = () => 0,
   } = deps;
+
+  const stale = opts.auto ? behind() : 0;
+  if (stale) {
+    throw new CliError(`Код fsh отстал от master на ${stale} коммитов, --auto на нём не запускаю.\n   Обнови: git -C ${SELF_DIR} merge --ff-only origin/master && npm --prefix ${SELF_DIR} ci`, 1, 'fsh_outdated');
+  }
 
   const delays = delaysFromSeconds(restartBackoffSeconds);
   const restartDelay = makeRestartDelay(delays);

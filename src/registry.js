@@ -50,7 +50,7 @@ import { buildAgentGuide, cmdAgentGuide } from './commands/agent-guide.js';
 import { cmdConfig } from './config-cmd.js';
 import { CliError } from './errors.js';
 import { runSingle } from './locks.js';
-import { cmdUp, cmdUpStatus } from './commands/up.js';
+import { behindMaster, cmdUp, cmdUpStatus } from './commands/up.js';
 import { mark } from './alive.js';
 import { readUpLog, upLog } from './uplog.js';
 import { prepareQueue } from './auto-queue.js';
@@ -608,6 +608,7 @@ export const COMMANDS = [
         ...(opts.auto && !opts.dryRun ? { log: upLog('up', console.error) } : {}),
         beat: (extra) => mark('up', extra),
         prepare: () => prepareQueue(STATE_ROOT),
+        behind: behindMaster,
         branchRepos: ctx.cfg.branchSync.repos,
         skillRepos: ctx.cfg.skillSync.repos,
         restartBackoffSeconds: ctx.cfg.mentions?.restartBackoffSeconds,
