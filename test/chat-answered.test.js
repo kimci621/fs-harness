@@ -258,6 +258,19 @@ test('реакция не поставилась: в чат об этом не �
   }
 });
 
+test('баг найден при ответе: владельцу ссылка и тост один раз, даже если Telegram лежит', async () => {
+  const handle = async () => ({ action: 'question', replied: true, bug: 'Суть бага: кнопка скрыта' });
+  const { told, toasts, handled } = await listen([post('a', 'emil', 200)], { classify: async () => sanitizeIntent({ kind: 'question' }), handle });
+  assert.deepEqual([told.length, toasts.length, handled.a.action], [1, 1, 'question']);
+  assert.match(told[0], /\/pl\/a\n.*кнопка скрыта/);
+  let calls = 0;
+  const down = await listen([post('a', 'emil', 200)], {
+    cycles: 2, sleepImpl: async () => {}, notify: async () => { throw new Error('лежит'); },
+    classify: async () => sanitizeIntent({ kind: 'question' }), handle: async () => { calls++; return handle(); },
+  });
+  assert.deepEqual([calls, down.toasts.length, down.handled.a.action], [1, 1, 'question']);
+});
+
 test('длинный текст владельцу влезает в сообщение Telegram', async () => {
   const { told } = await listen([post('a', 'emil', 200)], { classify: async () => sanitizeIntent({ kind: 'deploy', branch: 'f/x' }), handle: async () => ({ action: 'deploy-failed', owner: 'x'.repeat(9000) }) });
   assert.ok(told[0].length <= 4096);

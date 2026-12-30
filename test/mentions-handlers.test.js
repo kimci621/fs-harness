@@ -219,6 +219,16 @@ test('найденный агентом баг доходит до чата от
   assert.match(lastText(posts), /@emil\.latypov/);
 });
 
+test('о найденном баге узнаёт владелец, обычный ответ его не зовёт', async () => {
+  const response = '[BUG_DETECTED]\nСуть бага: кнопка скрыта\n[/BUG_DETECTED]\nПодробный разбор.';
+  const { deps, posts } = makeDeps({ agent: async () => ({ response, sessionId: null }) });
+  const res = await handleMention(post(STRANGER, 'почему не видно кнопку?'), sanitizeIntent({ kind: 'question' }), deps);
+  assert.match(res.bug, /кнопка скрыта/);
+  assert.equal(posts.length, 1);
+  const plain = await handleMention(post(STRANGER, 'где это в коде?'), sanitizeIntent({ kind: 'question' }), makeDeps().deps);
+  assert.equal(plain.bug, undefined);
+});
+
 test('ответ из одного блока [BUG_DETECTED] не превращается в пустое сообщение', async () => {
   const response = '[BUG_DETECTED]\nСуть бага: падает на пустом профиле\n[/BUG_DETECTED]';
   const { deps, posts } = makeDeps({ agent: async () => ({ response, sessionId: null }) });

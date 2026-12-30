@@ -359,7 +359,11 @@ export async function cmdMentions(ctx, args = [], opts = {}, deps = {}) {
             }
             continue;
           }
-          if (!res.owner) mark(post, res.action);
+          if (!res.owner) {
+            mark(post, res.action);
+            // Ответ уже в чате: пост списан, повтор написал бы его второй раз.
+            if (res.bug) await callOwner(`🙋 Нашёл баг, отвечая в чате: ${await linkOf(post)}\n${truncate(res.bug, 3500)}`);
+          }
           else if (!await handOver(post, 'to-owner', 'Просьба из чата, решать тебе:', res.owner)) {
             leave();
             continue;

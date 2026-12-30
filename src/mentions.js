@@ -420,5 +420,5 @@ export async function handleMention(post, intent, deps) {
     return { action: 'question-draft', replied: false };
   }
   await reply(answer);
-  return { action: 'question', replied: true };
+  return { action: 'question', replied: true, ...(hasBug ? { bug: bugDetails } : {}) };
 }
